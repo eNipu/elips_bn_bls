@@ -9,9 +9,11 @@
 
 Sizes are the compressed encodings; uncompressed is twice each. BN-462 needs one
 byte more than its field width because the three flag bits do not fit otherwise.
-KSS16 has no sextic twist at k = 16, so G2 is not a separate serialisable
-group: it lives in E(Fp16) and the pairing lands in Fp16 (see
-[`BILINEARITY.md`](BILINEARITY.md)).
+KSS16 has no sextic twist (6 does not divide 16), but it has the quartic
+twist: E′: y² = x³ + u x over Fp² (u = w⁸, u² = 2) embeds into E(Fp16) by
+ψ(x, y) = (x·w⁻⁴, y·w⁻⁶), and G2 is generated on E′(Fp2). G2 is therefore
+not a separate serialisable group: it is stored in E(Fp16) and the pairing
+lands in Fp16 (see [`BILINEARITY.md`](BILINEARITY.md)).
 
 Only BLS12-381 has a specification to conform to. For it, the generators, the
 point encodings and the hash-to-curve outputs are pinned against the published

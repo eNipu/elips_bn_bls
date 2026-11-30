@@ -71,7 +71,7 @@ because vectors have to cover all three. `CURVES.md` has the details.
 **`elips_bls` is a separate target**, not a layer inside the core. It consumes
 only the public headers, so a project that wants the pairing and not the
 protocol links `ELiPS::arith` and never compiles it. This is the line
-`MODERNIZATION_PLAN.md` §10.8 drew and it still holds: hash-to-curve is a curve
+the development plan drew and it still holds: hash-to-curve is a curve
 operation with a curve specification and belongs below; ciphersuites and
 proof-of-possession do not.
 

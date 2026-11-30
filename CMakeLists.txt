@@ -1,6 +1,6 @@
 # ELiPS -- pairing-based cryptography over BN and BLS12 curves.
 #
-# Replaces the autotools build (issue #2). See MODERNIZATION_PLAN.md.
+# Replaces the autotools build (issue #2).
 #
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j
@@ -170,9 +170,9 @@ endforeach()
 # ------------------------------------------------------------- BLS layer
 # A separate target, deliberately.
 #
-# MODERNIZATION_PLAN.md sections 8 and 10.8 keep protocol code out of the core
-# library, on the reasoning that signing, aggregation and a ciphersuite
-# registry are not curve concerns. That reasoning stands. Section 10.8 also
+# The development plan (sections 8 and 10.8) keeps protocol code out of the
+# core library, on the reasoning that signing, aggregation and a ciphersuite
+# registry are not curve concerns. That reasoning stands. The plan also
 # says such a layer "can be built on top without touching this library", and
 # this is that: elips_bls links elips_arith and includes only its PUBLIC
 # headers. Deleting this target would leave the core exactly as it is.

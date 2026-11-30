@@ -225,7 +225,7 @@ static void run_fp_cselect(const input_t *in)
  *
  * The fixed class is a pinned pseudorandom value, not zero and not one. A
  * degenerate fixed class measures the hardware multiplier rather than the
- * control flow; PROGRESS.md records what that cost to learn. */
+ * control flow; the development log records what that cost to learn. */
 #define MODWIDE_NN ((int)((ELIPS_H2C_L + 7) / 8))
 
 static void prep_wide(input_t *in, int c)
@@ -248,7 +248,7 @@ static limb_t sink_wide[2 * FP_LIMBS + 2];
 #ifdef ELIPS_DUDECT_HAS_BLS
 /* The fixed class is a real key from a pinned seed, not zero and not one. A
  * degenerate fixed class measures the hardware multiplier rather than the
- * control flow; PROGRESS.md records what that cost to learn here. */
+ * control flow; the development log records what that cost to learn here. */
 static uint8_t sink_sig[ELIPS_BLS_SIG_BYTES];
 
 static void prep_bls_sign(input_t *in, int c)

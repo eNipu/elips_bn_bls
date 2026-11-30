@@ -45,3 +45,10 @@ compile_commands.json
 .agents/
 .claude/
 skills-lock.json
+
+# Internal development documents (roadmap, development log, API PRD). Working
+# notes with machine-specific paths and session detail: kept locally, never
+# tracked. See CONTRIBUTING.md.
+PROGRESS.md
+MODERNIZATION_PLAN.md
+PRD-developer-api.md

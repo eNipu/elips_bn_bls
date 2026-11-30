@@ -85,7 +85,7 @@ static void normalized8(fp12_t f, const fp2_t B, const fp2_t C)
  * the experiment could not be reproduced off macOS.
  *
  * The library hit exactly this in fp12_mul_sparse035 and took the same way
- * out; see the note in PROGRESS.md. No runtime cost. */
+ * out. No runtime cost. */
 static void normalized10(fp6_t f0, fp6_t f1, const fp2_t B, const fp2_t C)
 {
     fp6_t t1,s,u;

@@ -3,7 +3,7 @@
  * KSS16 (Kachisa-Schaefer-Scott, embedding degree 16), recovered from the
  * original ELiPS KSS16 tree. Mother parameter x = 2^35 - 2^32 - 2^18 + 2^8 + 1.
  *
- *   E / Fp : y^2 = x^3 + x         (j = 1728, a = 4, CM disc -4)
+ *   E / Fp : y^2 = x^3 + x         (j = 1728, a = 1, CM disc -4)
  *   Fp2  = Fp[u]/(u^2 - 2)          (2 is a non-residue: p = 5 mod 8)
  *   Fp16 = Fp[w]/(w^16 - 2)         (Rabin-irreducible; Fp2 = Fp[w^8], u = w^8)
  *   G2 lives in ker(pi - [p]) inside E(Fp16)[r]; the twist embedding

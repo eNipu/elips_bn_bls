@@ -2,12 +2,15 @@
  * Ate pairing on the KSS16 curve (ELIPS_CURVE_KSS16 only).
  *
  * KSS16 (Kachisa-Schaefer-Scott, k = 16) differs from the BLS12/BN curves the
- * rest of this library serves in one structural way: there is no sextic twist
- * with a small Fp2 parameter, because 16 has no divisor d with a convenient
- * twist of degree d over a small field.  G2 is therefore realised directly in
- * E(Fp16)[r] as ker(pi - [p]), and the Miller loop runs over E(Fp16) with the
- * G1 argument P evaluated into the line function.  The target group is the
- * order-r subgroup mu_r of Fp16*.
+ * rest of this library serves in one structural way: 6 does not divide 16, so
+ * there is no sextic twist with a small Fp2 parameter like the one BLS/BN use.
+ * There IS a quartic twist (16/4 = 4): E': y^2 = x^3 + u x over Fp2 with
+ * u = w^8 (u^2 = 2), embedded into E(Fp16) by psi(x, y) = (x w^-4, y w^-6)
+ * -- see kss16_params.h (PSI_X/PSI_Y) and tools/kss16_gen.c, which generates
+ * G2 on E'(Fp2) by clearing the twist cofactor.  The pairing itself runs
+ * directly in E(Fp16)[r] on ker(pi - [p]), with the Miller loop over E(Fp16)
+ * and the G1 argument P evaluated into the line function.  The target group
+ * is the order-r subgroup mu_r of Fp16*.
  *
  *   e(P, Q) = f_{t-1, Q}(P)^((p^16 - 1)/r)
  *

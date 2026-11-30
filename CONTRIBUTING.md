@@ -1,9 +1,15 @@
 # Contributing
 
-**Status: under active modernization.** See
-[`MODERNIZATION_PLAN.md`](MODERNIZATION_PLAN.md) for the roadmap,
-[`PROGRESS.md`](PROGRESS.md) for what has landed and why, and
-[`PRD-developer-api.md`](PRD-developer-api.md) for the bindings and demo.
+**Status: under active modernization.** The roadmap, the development log
+(`PROGRESS.md`) and the API PRD are internal working documents: they are
+deliberately **not tracked** in this repository (see `.gitignore`), because
+they contain machine-specific paths and session notes that do not belong in
+a public checkout. Keep them local.
+
+**Do not commit personal information**: absolute paths from your machine,
+editor/IDE configs (`.clangd`, `.cache/`, `compile_commands.json` are
+ignored for this reason), or anything identifying. If a file needs a path,
+use a repo-relative one.
 
 ## Build and test
 

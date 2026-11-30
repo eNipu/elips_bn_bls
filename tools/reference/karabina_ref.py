@@ -225,7 +225,7 @@ def main():
     print("Karabina compression derived and verified on all curves.")
     print()
     print("Whether it is WORTH using is a separate, measured question; see")
-    print("MODERNIZATION_PLAN.md section 10.5. On the parameters this library")
+    print("the development plan, section 10.5. On the parameters this library")
     print("ships, the break-even run is 40 to 48 squarings and the longest")
     print("uninterrupted run is 32 (BLS12-381), 33 (BLS12-461) and 87 (BN-462),")
     print("so it pays on one run of one curve and is a loss everywhere else.")

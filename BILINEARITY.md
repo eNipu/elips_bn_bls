@@ -13,9 +13,11 @@ The library ships four pairing-friendly curves:
 | BN-462 | Fp      | 12                 | y² = x³ + b           | μ_r ⊂ Fp¹²    |
 | KSS16  | Fp (339 bit) | 16          | y² = x³ + x (a = 1)   | μ_r ⊂ Fp¹⁶    |
 
-BLS12 and BN realise G2 on a sextic twist E′(Fp2); KSS16 has no convenient
-twist (16 has no divisor with a small-parameter twist), so G2 lives directly
-in E(Fp16) as ker(π − [p]) and the pairing lands in μ_r ⊂ Fp16*.
+BLS12 and BN realise G2 on a sextic twist E′(Fp2). KSS16 has no sextic twist
+(6 ∤ 16), but 16/4 = 4, so it has the quartic twist E′: y² = x³ + u x over
+Fp² (u = w⁸, u² = 2), embedded into E(Fp16) by ψ(x, y) = (x·w⁻⁴, y·w⁻⁶); G2
+is generated on E′(Fp2) and stored in E(Fp16) as ker(π − [p]), and the
+pairing lands in μ_r ⊂ Fp16*.
 
 ---
 
