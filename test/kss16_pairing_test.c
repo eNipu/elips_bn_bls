@@ -48,6 +48,9 @@ static int load_kat(fp_t g1x, fp_t g1y, fp16_t e)
         *eq = 0;
         char *key = line, *val = eq + 1;
         while (*key == ' ') key++;
+        /* the key keeps the spaces before '=' ("G1x "), so strip its tail too */
+        size_t kl = strlen(key);
+        while (kl && (key[kl-1] == ' ' || key[kl-1] == '\t')) key[--kl] = 0;
         while (*val == ' ') val++;
         /* strip trailing whitespace from val */
         size_t n = strlen(val);

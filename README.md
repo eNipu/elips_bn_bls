@@ -1,15 +1,57 @@
 # ELiPS
 
-Pairing-based cryptography over BLS12 and BN curves, in C, with no runtime
+**E**fficient **Li**brary for **P**airing-based **S**ystems — pairing-based
+cryptography over BLS12, BN and KSS16 curves, in C, with no runtime
 dependencies.
 
-If you are here to **verify a BLS signature**, start below. If you are here for
-the **pairing itself**, skip to [the C library](#the-c-library).
+[![CI](https://github.com/eNipu/elips_bn_bls/actions/workflows/ci.yml/badge.svg)](https://github.com/eNipu/elips_bn_bls/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-LGPL-green.svg)](COPYING.LESSER)
+[![Language](https://img.shields.io/badge/language-C11-blue.svg)]()
+
+> **Research and study purposes only.** This library has **not undergone any
+> security audit** and no formal cryptographic review has happened.
+> **Do not use it in production** or to protect anything that matters.
+> See [What this is, and what it is not](#what-this-is-and-what-it-is-not).
+
+If you are here to **verify a BLS signature**, start at [Quick start](#quick-start).
+If you are here for **the pairing itself**, skip to [The C library](#the-c-library).
 
 **[Try it in your browser](https://enipu.github.io/elips_bn_bls/demo/)** — many
 signatures collapsing into one, computed in the page, no backend.
 
----
+## Contents
+
+- [Features](#features)
+- [Quick start](#quick-start) — [Python](#python) · [JavaScript](#javascript-and-the-browser) · [C](#signatures-in-c)
+- [What this is, and what it is not](#what-this-is-and-what-it-is-not)
+- [Curves and parameters](#curves-and-parameters)
+- [The C library](#the-c-library) — [Build](#build) · [Install and consume](#install-and-consume) · [Examples](#examples)
+- [Testing and verification](#testing-and-verification)
+- [Performance](#performance)
+- [Repository layout](#repository-layout)
+- [Documentation](#documentation)
+- [Contributing](#contributing) · [Licence](#licence) · [Contact](#contact)
+
+## Features
+
+- **BLS signatures** on BLS12-381 (32-byte keys, 48-byte public keys, 96-byte
+  signatures, arbitrary aggregation) implementing
+  `draft-irtf-cfrg-bls-signature`, proof-of-possession, minimal-pubkey-size —
+  the variant Ethereum uses. C API in [`include/elips/bls.h`](include/elips/bls.h),
+  with Python and JavaScript/WebAssembly bindings in [`bindings/`](bindings/).
+- **The pairing itself** on four curves — BLS12-381, BLS12-461, BN-462 and the
+  original KSS16 — with the optimal ate pairing, GLV-accelerated scalar
+  multiplication, and constant-time field arithmetic with assembly backends
+  on x86-64 and AArch64.
+- **RFC 9380 hash-to-curve** on the BLS/BN curves, byte-exact against the
+  published specification vectors for BLS12-381.
+- **No runtime dependencies**: C11 + CMake 3.16, nothing else. The installed
+  library links nothing but libc, which is what makes the WebAssembly, Python
+  wheel and npm builds possible.
+- **Tested, not just implemented**: known-answer vectors checked against an
+  independent Python oracle and against GMP, bilinearity identities checked
+  numerically on every curve, statistical timing-leakage tests with a negative
+  control, and sanitizer builds — all green in CI on Linux and macOS.
 
 ## Quick start
 
@@ -105,53 +147,76 @@ why both are needed.
 
 **It is not audited.** Implementing the draft and agreeing with another
 implementation is a different claim from having been reviewed by a
-cryptographer. No formal review has happened. Do not use it to protect
-anything that matters yet.
+cryptographer. No formal review has happened. This repository is provided **for
+research and study purposes only — do not use it in production**, and do not use
+it to protect anything that matters yet.
 
-## Performance
+## Curves and parameters
 
-Intel(R) Xeon(R) Processor @ 2.10GHz, both columns on that one machine, medians
-over 21 interleaved reps. Reproduce with `bench_BLS12_381` and
-`bindings/js/bench.mjs`, which measure the same two operations the same way;
-the full record is in [`bench/baseline.json`](bench/baseline.json).
+The library is compiled for one curve at a time, chosen with `-DELIPS_CURVE`
+(the field width must be a compile-time constant for the loops to unroll and
+for the assembly to target a known width):
 
-| | native | WebAssembly | |
-|---|---|---|---|
-| sign | 0.88 ms | 5.76 ms | 6.6x |
-| verify | 2.21 ms | 15.28 ms | 6.9x |
-| pairing | 0.97 ms | | |
+```bash
+cmake -B build -DELIPS_CURVE=BLS12_381    # default, and the only standardised one
+cmake -B build -DELIPS_CURVE=BLS12_461
+cmake -B build -DELIPS_CURVE=BN_462
+cmake -B build -DELIPS_CURVE=KSS16        # original KSS16 (k = 16, y^2 = x^3 + x)
+```
 
-Read the medians, not the spreads. Individual rows swing 5% to 40% on this
-machine, but the medians agree across independent runs to within 1%, which is
-the check that matters. The one exception is `ep2_in_subgroup`, which is small
-enough that 2% of it is noise.
+**Use BLS12-381 unless you have a reason not to**: it is the only one with a
+specification, so it is the only one that interoperates. The signature layer is
+BLS12-381 only, because the others have no registered ciphersuite.
 
-These are on a **slower machine than the previous table**, which was recorded
-at 2.80GHz. Comparing the two directly understates the change: signing is 32%
-faster and verification 25% faster on a host running 25% slower. The
-WebAssembly column moved further still, because most of the recent work is
-portable C that reaches both columns, while the x86-64 assembly reaches only
-one.
+What the parameters mean, and what this library compiles in for each curve:
 
-The browser is slower for a structural reason rather than a missing
-optimisation: `wasm32` has no 64×64 → 128 bit multiply, so every field
-multiplication goes through a software helper and a pairing is tens of
-thousands of them. Native x86-64 and AArch64 do it in one instruction.
+| parameter | meaning |
+|---|---|
+| `p` | the base field prime — all G1 arithmetic is in Fp |
+| `r` | the prime order of the subgroup the protocol actually uses |
+| equation | the short-Weierstrass curve `y² = x³ + a x + b` over Fp |
+| `k` | the embedding degree — the pairing lands in the r-th roots of unity in Fp^k |
+| G2 | where the second argument of the pairing lives |
 
-The gap moves with whichever column a change reaches. x86-64 assembly for
-`fp_add` and `fp_sub` sped up the native column by 1.58x and did nothing for
-WebAssembly, which cannot use it, widening it to roughly 8x. Signing through
-GLV then narrowed it again — that one is portable C, so it took 16.9% off
-native signing and 18.5% off WebAssembly. Jacobian coordinates for G2 are the
-same kind of change and narrowed it again, from 7.5x to 6.9x on verification.
+| curve | equation over Fp | p | r | k | G2 | pairing value |
+|---|---|---|---|---|---|---|
+| BLS12-381 | y² = x³ + 4 | 381 bits | 255 bits | 12 | sextic twist in Fp² | `e³` (see below) |
+| BLS12-461 | y² = x³ + 4 | 461 bits | 308 bits | 12 | sextic twist in Fp² | `e³` |
+| BN-462 | y² = x³ − 4 | 462 bits | 462 bits | 12 | sextic twist in Fp² | `e` exactly |
+| KSS16 | y² = x³ + x | 339 bits | 263 bits | 16 | E(Fp16) directly (no twist exists at k = 16) | `e` exactly, ate over t−1 |
+
+**On BLS12 the pairing returns `e³`, not `e`.** That is a property of the
+standard final-exponentiation chain, which RELIC and the original library also
+use, and not a defect: since `gcd(3, r) = 1` it is still bilinear and
+non-degenerate, so any protocol that only compares pairings is unaffected. Raw
+values will not match an implementation that outputs `e`; use
+`pairing_final_exp_plain` when the exact value is needed.
+
+KSS16 (Kachisa–Schaefer–Scott, embedding degree 16) has no small-parameter
+twist, so G2 is realised directly in E(Fp16): the pairing API is
+`kss16_pairing` / `kss16_tate_pairing` in
+[`include/elips/kss16_pairing.h`](include/elips/kss16_pairing.h), with the Fp16
+tower in [`include/elips/fp16.h`](include/elips/fp16.h); `elips/pairing.h`
+includes it transparently. The ate loop runs over t − 1 and the final
+exponentiation is (p¹⁶ − 1)/r, split as (p⁸ − 1) times a precomputed hard
+exponent. All curve constants live in
+[`include/elips/kss16_params.h`](include/elips/kss16_params.h) and were
+verified against an independent Python oracle.
+
+The test suite always builds all four curves, because the vectors have to
+cover all of them. Generators, encodings, sizes and hash-to-curve suites per
+curve: [`CURVES.md`](CURVES.md). Why the pairing is bilinear, non-degenerate
+and lands in the r-th roots of unity — and where the tests prove each of those
+numerically on every curve: [`BILINEARITY.md`](BILINEARITY.md).
 
 ---
 
 # The C library
 
 The layer the bindings are built on. Two headers matter:
-`include/elips/bls.h` for signatures, and `include/elips/pairing.h` with its
-neighbours for the pairing itself.
+[`include/elips/bls.h`](include/elips/bls.h) for signatures, and
+[`include/elips/pairing.h`](include/elips/pairing.h) with its neighbours for
+the pairing itself.
 
 ## Build
 
@@ -207,33 +272,6 @@ target_link_libraries(app PRIVATE ELiPS::arith)   # or ELiPS::bls
 `ELiPS_CURVE` is set in the package config so a consumer can read back which
 curve was installed. No dependency is imposed on the consumer.
 
-## Curves
-
-The library is compiled for one curve, chosen with `-DELIPS_CURVE`.
-**Use BLS12-381 unless you have a reason not to**: it is the only one with a
-specification, so it is the only one that interoperates. BLS12-461, BN-462 and
-KSS16 are also supported, and the signature layer is BLS12-381 only.
-
-```bash
-cmake -B build -DELIPS_CURVE=BLS12_381    # default, and the only standardised one
-cmake -B build -DELIPS_CURVE=BLS12_461
-cmake -B build -DELIPS_CURVE=BN_462
-cmake -B build -DELIPS_CURVE=KSS16        # original KSS16 (k = 16, y^2 = x^3 + x)
-```
-
-The test suite always builds all four curves, because the vectors have to
-cover all of them. KSS16 is the original Kachisa–Schaefer–Scott curve with
-embedding degree 16: a 339-bit prime field, curve **y² = x³ + x**, and G2
-realised directly in E(Fp16) (there is no small-parameter twist at k = 16).
-Its pairing API is `kss16_pairing` / `kss16_tate_pairing` in
-`include/elips/kss16_pairing.h`, with the Fp16 tower in `include/elips/fp16.h`;
-`elips/pairing.h` includes it transparently. All curve constants live in
-`include/elips/kss16_params.h` and were verified against an independent Python
-oracle. See [`BILINEARITY.md`](BILINEARITY.md) for why the pairing is bilinear
-and how the tests prove it numerically on every curve.
-
-Sizes, generators, encodings and the BLS12 `e³` convention: [`CURVES.md`](CURVES.md).
-
 ## Examples
 
 Three runnable programs under `examples/`, built for the selected curve and run
@@ -255,10 +293,95 @@ than the IETF ciphersuite and has no proof of possession. **Use
 
 ---
 
-## How it fits together
+## Testing and verification
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+The suite runs known-answer vectors for all four curves (field, curve, pairing
+and RFC 9380 hash-to-curve), property tests including subgroup order checks,
+edge cases and aliasing contracts, timing-leakage tests with a negative
+control, the examples, and negative controls that confirm the vector runners
+actually detect corrupted input. Bilinearity itself is tested explicitly on
+every curve — e([a]P, Q) == e(P,Q)^a, e(P, [b]Q) == e(P,Q)^b,
+e([a]P, [b]Q) == e(P,Q)^(ab), e(P1+P2, Q) == e(P1,Q)·e(P2,Q), e^r == 1 and
+e(G1,G2) != 1 — see `test/edge_test.c` (BLS12/BN) and `test/kss16_pairing_test.c`
+(KSS16), and [`BILINEARITY.md`](BILINEARITY.md) for the mathematical
+explanation. CI runs the suite on Release, AddressSanitizer and
+UndefinedBehaviorSanitizer, on Ubuntu x86-64 and macOS AArch64, with
+`-DELIPS_WERROR=ON`, and re-runs it with the assembly disabled
+(`ELIPS_NO_ASM=1`) so the portable path is tested too.
+
+Build and test details, the sanitizer builds, the constant-time checks and the
+Python reference oracle: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Performance
+
+Intel(R) Xeon(R) Processor @ 2.10GHz, both columns on that one machine, medians
+over 21 interleaved reps. Reproduce with `bench_BLS12_381` and
+`bindings/js/bench.mjs`, which measure the same two operations the same way;
+the full record is in [`bench/baseline.json`](bench/baseline.json).
+
+| | native | WebAssembly | |
+|---|---|---|---|
+| sign | 0.88 ms | 5.76 ms | 6.6x |
+| verify | 2.21 ms | 15.28 ms | 6.9x |
+| pairing | 0.97 ms | | |
+
+Read the medians, not the spreads. Individual rows swing 5% to 40% on this
+machine, but the medians agree across independent runs to within 1%, which is
+the check that matters. The one exception is `ep2_in_subgroup`, which is small
+enough that 2% of it is noise.
+
+These are on a **slower machine than the previous table**, which was recorded
+at 2.80GHz. Comparing the two directly understates the change: signing is 32%
+faster and verification 25% faster on a host running 25% slower. The
+WebAssembly column moved further still, because most of the recent work is
+portable C that reaches both columns, while the x86-64 assembly reaches only
+one.
+
+The browser is slower for a structural reason rather than a missing
+optimisation: `wasm32` has no 64×64 → 128 bit multiply, so every field
+multiplication goes through a software helper and a pairing is tens of
+thousands of them. Native x86-64 and AArch64 do it in one instruction.
+
+The gap moves with whichever column a change reaches. x86-64 assembly for
+`fp_add` and `fp_sub` sped up the native column by 1.58x and did nothing for
+WebAssembly, which cannot use it, widening it to roughly 8x. Signing through
+GLV then narrowed it again — that one is portable C, so it took 16.9% off
+native signing and 18.5% off WebAssembly. Jacobian coordinates for G2 are the
+same kind of change and narrowed it again, from 7.5x to 6.9x on verification.
+
+---
+
+## Repository layout
+
+```
+├── include/elips/    public headers: fp.h, fpx.h, ec.h, pairing.h, bls.h, ...
+│                     (fp16.h, kss16_pairing.h, kss16_params.h for KSS16)
+├── src/              the library: arith/, pairing/, hash/, bls/, util/
+├── bindings/         Python and JavaScript/WebAssembly bindings
+├── examples/         three runnable demos, also run by CTest
+├── test/             CTest suite + test/kat/ known-answer vectors
+├── tools/            reference oracle (Python), generators, verification
+├── bench/            benchmark harness and recorded baselines
+├── docs site         built by Doxygen from the sources (see .github/workflows)
+└── *.md              ARCHITECTURE.md, CURVES.md, BILINEARITY.md, CONTRIBUTING.md, ...
+```
 
 Module layout, the layering and why the boundaries are where they are:
 [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — module layout and layering
+- [CURVES.md](CURVES.md) — per-curve parameters, sizes, encodings, hash-to-curve
+- [BILINEARITY.md](BILINEARITY.md) — why the pairing is bilinear, and the tests that prove it
+- [CONTRIBUTING.md](CONTRIBUTING.md) — building, testing, sanitizers, constant-time checks, the oracle
+- [PAIRING-PERFORMANCE.md](PAIRING-PERFORMANCE.md) — pairing benchmark record
+- [PROGRESS.md](PROGRESS.md) — the full development log and hand-off notes
+- [Doxygen API site](https://enipu.github.io/elips_bn_bls/) — generated from the headers
 
 ## Contributing
 
