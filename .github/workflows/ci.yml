@@ -44,6 +44,244 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 900
 
+      # fp_mul dispatches to assembly when the CPU has the instructions, so the
+      # run above exercises only one of the two implementations. The other one
+      # is what a machine without those instructions gets, and it has to give
+      # the same answers on the same vectors or the fallback is decoration.
+      # Same suite, same vectors, assembly switched off.
+      - name: Test with the portable fp_mul
+        env:
+          ELIPS_NO_ASM: "1"
+        run: ctest --test-dir build --output-on-failure --timeout 900
+
+  # What the assembly is worth on AArch64, on real AArch64.
+  #
+  # The x86-64 numbers in issue #7 were measured on the machine the work was
+  # done on. The AArch64 ones cannot be: qemu translates instructions, it does
+  # not model a pipeline, so anything timed under emulation is noise. A GitHub
+  # macOS runner is arm64 and is the only arm64 hardware this repository can
+  # reach, which makes this job the evidence for half the exit gate.
+  #
+  # Manual only. It is a measurement, not a gate that should fail a pull
+  # request on a noisy runner, and it adds two minutes to a build that does not
+  # need them. Run it from the Actions tab when the assembly changes.
+  aarch64-benchmark:
+    name: aarch64 assembly vs portable C
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install GMP
+        run: brew list gmp >/dev/null 2>&1 || brew install gmp
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: Which backend
+        run: ./build/fp_difftest_BLS12_381 200 | tail -1
+      # A/B alternated: one run of each, then the other order, so a frequency
+      # change or a noisy neighbour lands on both. See the header of
+      # bench/bench.c for why a single sample of each would not be evidence.
+      - name: Measure
+        run: |
+          for cv in BLS12_381 BN_462; do
+            printf '#!/bin/sh\nELIPS_NO_ASM=1 exec %s/build/bench_%s "$@"\n' "$PWD" "$cv" > /tmp/portable_$cv
+            printf '#!/bin/sh\nexec %s/build/bench_%s "$@"\n' "$PWD" "$cv" > /tmp/asm_$cv
+            chmod +x /tmp/portable_$cv /tmp/asm_$cv
+            echo "=== $cv: portable C (old) vs aarch64 assembly (new) ==="
+            python3 bench/compare.py --ab --rounds 5 /tmp/portable_$cv /tmp/asm_$cv
+          done
+
+  # The Python package, and the claim that matters about it: that it installs
+  # and runs with no system dependencies. The wheel is built, then installed
+  # into a FRESH venv with --only-binary, which forbids compiling anything. If
+  # the extension needed GMP or a compiler at install time, this job fails.
+  python-package:
+    name: python wheel, installed with no system dependencies
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+
+      - name: Build the wheel
+        working-directory: bindings/python
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel .
+
+      # Nothing but libc, and a non-executable stack. Both are properties a
+      # linker can lose silently, so they are asserted rather than assumed:
+      # an empty .S object with no .note.GNU-stack once cost this repository
+      # an RWE stack in exactly this extension.
+      - name: The extension links nothing it should not
+        if: runner.os == 'Linux'
+        working-directory: bindings/python
+        run: |
+          python -m zipfile -e dist/*.whl /tmp/whl
+          ldd /tmp/whl/elips/_elips*.so
+          if ldd /tmp/whl/elips/_elips*.so | grep -qi gmp; then
+            echo "::error::the wheel links GMP"; exit 1
+          fi
+          if readelf -lW /tmp/whl/elips/_elips*.so | grep GNU_STACK | grep -q RWE; then
+            echo "::error::the extension has an executable stack"; exit 1
+          fi
+
+      - name: Install into a clean venv, wheel only
+        working-directory: bindings/python
+        run: |
+          python -m venv /tmp/gate
+          /tmp/gate/bin/pip install --only-binary=:all: dist/*.whl
+          /tmp/gate/bin/pip install pytest py_ecc==8.0.0
+          /tmp/gate/bin/python -c "
+          import elips
+          sk = elips.keygen(); pk = elips.sk_to_pk(sk)
+          elips.verify(pk, b'ci', elips.sign(sk, b'ci'))
+          print('sign and verify: ok')
+          "
+
+      - name: Test, including the cross-check against py_ecc
+        working-directory: bindings/python
+        run: /tmp/gate/bin/python -m pytest tests -q
+
+  # Masked selects, checked in the object code rather than by timing.
+  #
+  # Issue #30 was a masked select that clang compiled into a branch on a borrow
+  # derived from the secret scalar. dudect caught it, but only statistically
+  # and only on the toolchain that did it -- Linux CI builds with gcc, which
+  # does not, so the failure appeared solely on macOS and was blamed on Apple
+  # silicon for weeks.
+  #
+  # BOTH COMPILERS, on Linux, deterministically. This finds the instruction
+  # sequence itself, so it cannot be flaky and does not need a quiet machine.
+  constant-time-codegen:
+    name: masked selects did not become branches
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+      - name: Build
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: Scan
+        run: python3 tools/verify/ct_branch_scan.py build
+
+      # Cheap, and it catches a class this job otherwise cannot: an .S file
+      # added to the CMake build and not to the Python one links fine here and
+      # fails at import time in the wheel job. See issue #37.
+      - name: Every assembly source is in every build that links it
+        run: python3 tools/verify/asm_sources_listed.py
+
+      # The demo page quotes timings at someone watching the library run, and
+      # they went two generations stale before anything noticed. See #39.
+      - name: Quoted timings are the ones that were measured
+        run: python3 tools/verify/quoted_timings_match.py
+
+      # The timing tests too, under clang on Linux. The codegen scan above
+      # finds the one defect it knows; dudect is what finds the ones nobody has
+      # named yet, and it was only ever running under gcc here.
+      - name: Timing tests
+        run: ctest --test-dir build --output-on-failure --timeout 900 -R dudect
+
+  # The README's own quickstart, run as written.
+  #
+  # The gate for issue #29 is behavioural, not editorial: a developer who has
+  # not seen this repository reaches a verified signature by following only the
+  # front page. So the snippet is EXTRACTED from README.md rather than copied
+  # here, and the steps are the ones the page lists. A README that drifts from
+  # what it claims fails this job instead of disappointing someone.
+  readme-quickstart:
+    name: the README quickstart, as written
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+
+      # Deliberately no GMP installed anywhere in this job.
+      - name: Follow the README
+        run: |
+          python -m venv /tmp/v
+          /tmp/v/bin/pip install ./bindings/python
+          python - <<'EOF' > /tmp/snippet.py
+          import re
+          r = open("README.md").read()
+          print(re.findall(r"```python\n(.*?)```", r, re.S)[0])
+          EOF
+          cat /tmp/snippet.py
+          /tmp/v/bin/python /tmp/snippet.py
+          echo "the quickstart works as written"
+
+      - name: The wheel really does not need GMP
+        run: |
+          if ldd /tmp/v/lib/python3*/site-packages/elips/_elips*.so | grep -qi gmp; then
+            echo "::error::the README says no system dependencies, and there is one"
+            exit 1
+          fi
+
+  # The WebAssembly build and the JavaScript package.
+  #
+  # The cross-check here is the SAME script that checks the C library, pointed
+  # at cli.mjs instead of bls_cli. One script holds both bindings to one bar;
+  # two scripts would drift.
+  wasm-package:
+    name: wasm build and JavaScript package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - uses: mymindstorm/setup-emsdk@v14
+        with: { version: 'latest' }
+
+      - name: Build
+        working-directory: bindings/js
+        run: ./build.sh
+
+      # playwright drives the demo page in a real browser. The API tests run
+      # without it; the demo tests skip themselves if it is absent, so this
+      # install is what turns them on.
+      - name: Install a browser for the demo test
+        working-directory: bindings/js
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Test
+        working-directory: bindings/js
+        run: node --test tests/*.test.mjs
+
+      - name: The same cross-check the C library gets, against py_ecc
+        run: |
+          pip install -r tools/verify/requirements.txt
+          printf '#!/bin/sh\nexec node "%s/bindings/js/cli.mjs" "$@"\n' "$PWD" > /tmp/js_cli
+          chmod +x /tmp/js_cli
+          python3 tools/verify/crosscheck_bls_pyecc.py /tmp/js_cli 3
+
+      # The module is embedded in one file on purpose, so that it works from a
+      # script tag, a bundler and node without any path configuration. Size is
+      # the price of that and is worth watching rather than discovering.
+      - name: Report the module size
+        working-directory: bindings/js
+        run: |
+          ls -l dist/elips_wasm.mjs
+          echo "gzipped: $(gzip -c dist/elips_wasm.mjs | wc -c) bytes"
+
   # The reference implementation is the oracle; if it stops self-checking, the
   # vectors it produced mean nothing. Also verifies the committed vectors are
   # exactly what the generator produces, so they cannot drift unnoticed.

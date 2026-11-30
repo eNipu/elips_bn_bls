@@ -209,18 +209,12 @@ def main():
 #define ELIPS_KSS16_PARAMS_H
 
 #include <stdint.h>
-#include <gmp.h>
 
-/* Alias GMP's limb type rather than uint64_t. They are both 64 bits wide on
- * the platforms we target, but they are distinct C types (unsigned long vs
- * unsigned long long on LP64), and passing one where the other is expected
- * is an incompatible-pointer-types error under -Werror. The mpn_* calls in
- * fp.c need the real thing. */
-typedef mp_limb_t limb_t;
-
-#if GMP_LIMB_BITS != 64
-#  error "These parameters are generated for 64-bit GMP limbs."
-#endif
+/* uint64_t, not GMP's mp_limb_t: GMP is a test dependency now, not a library
+ * one, and nothing under src/ includes gmp.h. The honest spelling is what lets
+ * this installed header be included by a build that has no GMP at all. */
+typedef uint64_t limb_t;
+_Static_assert(sizeof(limb_t) == 8, "these parameters are generated for 64-bit limbs");
 
 #define ELIPS_CURVE_NAME   "KSS16"
 #define FP_LIMBS           {NLIMB}

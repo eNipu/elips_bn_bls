@@ -1,101 +1,206 @@
 {
-  "_comment": "Recorded by bench/bench.c, interleaved, 15 reps. Read the ratios, not the absolute numbers: on this machine every operation moved 19-23% between three consecutive runs of the same binary, while ratios between operations moved 0.9-3.1%. To check a change for regressions use bench/compare.py --ab old_binary new_binary, which alternates the two and compares pairwise; comparing two recorded files is weaker and missed a planted 12% slowdown entirely.",
+  "_comment": "Recorded by bench/bench.c, interleaved, 21 reps. Read the ratios, not the absolute numbers: spreads on this machine reach 10-40% on individual rows, while the MEDIANS agree across independent runs to within 1% -- which is the check that matters, and the reason the median is the headline. To test a change for regressions use bench/compare.py --ab old_binary new_binary, which alternates the two and compares pairwise; comparing two recorded files is weaker and missed a planted 12% slowdown entirely.",
   "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz",
   "compiler": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
-  "cflags": "-O2 (CMAKE_BUILD_TYPE=Release)",
+  "cflags": "-O3 -DNDEBUG (CMAKE_BUILD_TYPE=Release; CMake's default, the project does not override it)",
   "gmp": "2:6.3.0+dfsg-2ubuntu6.1",
-  "commit": "da8ad44",
-  "date": "2026-09-07",
+  "commit": "cd0b30e",
+  "date": "2026-09-17",
   "harness": {
-    "reps": 15,
+    "reps": 21,
     "inner": 60,
     "interleaved": true
   },
   "units": "microseconds",
   "curves": {
     "BLS12-381": {
-      "ep_mul": 269.576,
-      "ep_mul_glv": 194.095,
-      "ep2_mul": 909.762,
-      "ep2_mul_glv": 482.277,
-      "gt_exp": 1715.016,
-      "miller": 811.749,
-      "final_exp": 819.359,
-      "pairing": 2091.805,
-      "ep_in_subgroup": 157.145,
-      "ep2_in_subgroup": 263.388,
-      "hash_to_g1": 276.57,
-      "hash_to_g2": 1692.72,
+      "ep_mul": 184.556,
+      "ep_mul_glv": 129.764,
+      "ep2_mul": 410.407,
+      "ep2_mul_glv": 272.182,
+      "gt_exp": 746.514,
+      "miller": 335.679,
+      "final_exp": 473.737,
+      "pairing": 972.835,
+      "ep_in_subgroup": 70.068,
+      "ep2_in_subgroup": 68.077,
+      "hash_to_g1": 228.046,
+      "hash_to_g2": 596.56,
       "_spread_pct": {
-        "ep_mul": 95.87,
-        "ep_mul_glv": 84.87,
-        "ep2_mul": 71.89,
-        "ep2_mul_glv": 31.38,
-        "gt_exp": 28.67,
-        "miller": 48.92,
-        "final_exp": 26.52,
-        "pairing": 23.26,
-        "ep_in_subgroup": 19.48,
-        "ep2_in_subgroup": 20.74,
-        "hash_to_g1": 21.62,
-        "hash_to_g2": 31.71
+        "ep_mul": 7.49,
+        "ep_mul_glv": 7.91,
+        "ep2_mul": 8.66,
+        "ep2_mul_glv": 15.31,
+        "gt_exp": 14.53,
+        "miller": 5.9,
+        "final_exp": 8.81,
+        "pairing": 40.3,
+        "ep_in_subgroup": 8.67,
+        "ep2_in_subgroup": 5.65,
+        "hash_to_g1": 7.27,
+        "hash_to_g2": 8.04
       }
     },
     "BLS12-461": {
-      "ep_mul": 596.555,
-      "ep_mul_glv": 413.258,
-      "ep2_mul": 1949.215,
-      "ep2_mul_glv": 977.016,
-      "gt_exp": 3485.023,
-      "miller": 1624.888,
-      "final_exp": 1355.627,
-      "pairing": 3936.879,
-      "ep_in_subgroup": 354.794,
-      "ep2_in_subgroup": 569.625,
-      "hash_to_g1": 671.047,
-      "hash_to_g2": 4205.118,
+      "ep_mul": 346.75,
+      "ep_mul_glv": 240.059,
+      "ep2_mul": 784.049,
+      "ep2_mul_glv": 507.075,
+      "gt_exp": 1845.4,
+      "miller": 736.906,
+      "final_exp": 781.469,
+      "pairing": 1786.48,
+      "ep_in_subgroup": 124.344,
+      "ep2_in_subgroup": 116.772,
+      "hash_to_g1": 416.361,
+      "hash_to_g2": 1773.216,
       "_spread_pct": {
-        "ep_mul": 44.53,
-        "ep_mul_glv": 65.88,
-        "ep2_mul": 37.28,
-        "ep2_mul_glv": 12.12,
-        "gt_exp": 11.33,
-        "miller": 18.0,
-        "final_exp": 16.53,
-        "pairing": 11.02,
-        "ep_in_subgroup": 45.78,
-        "ep2_in_subgroup": 11.65,
-        "hash_to_g1": 8.36,
-        "hash_to_g2": 10.57
+        "ep_mul": 14.29,
+        "ep_mul_glv": 3.08,
+        "ep2_mul": 2.54,
+        "ep2_mul_glv": 29.42,
+        "gt_exp": 2.27,
+        "miller": 5.31,
+        "final_exp": 2.32,
+        "pairing": 1.76,
+        "ep_in_subgroup": 38.28,
+        "ep2_in_subgroup": 29.34,
+        "hash_to_g1": 4.44,
+        "hash_to_g2": 3.22
       }
     },
     "BN-462": {
-      "ep_mul": 810.901,
-      "ep_mul_glv": 549.387,
-      "ep2_mul": 2496.583,
-      "ep2_mul_glv": 1628.285,
-      "gt_exp": 4521.621,
-      "miller": 2199.369,
-      "final_exp": 1114.165,
-      "pairing": 4757.836,
-      "ep_in_subgroup": 0.82,
-      "ep2_in_subgroup": 1300.933,
-      "hash_to_g1": 446.469,
-      "hash_to_g2": 4646.302,
+      "ep_mul": 527.982,
+      "ep_mul_glv": 388.015,
+      "ep2_mul": 1183.25,
+      "ep2_mul_glv": 881.241,
+      "gt_exp": 2793.425,
+      "miller": 1172.278,
+      "final_exp": 712.835,
+      "pairing": 2306.854,
+      "ep_in_subgroup": 0.577,
+      "ep2_in_subgroup": 389.894,
+      "hash_to_g1": 340.982,
+      "hash_to_g2": 1765.443,
       "_spread_pct": {
-        "ep_mul": 26.29,
-        "ep_mul_glv": 27.48,
-        "ep2_mul": 30.25,
-        "ep2_mul_glv": 25.75,
-        "gt_exp": 20.79,
-        "miller": 23.36,
-        "final_exp": 27.68,
-        "pairing": 28.0,
-        "ep_in_subgroup": 34.75,
-        "ep2_in_subgroup": 27.22,
-        "hash_to_g1": 27.29,
-        "hash_to_g2": 28.74
+        "ep_mul": 32.36,
+        "ep_mul_glv": 45.14,
+        "ep2_mul": 27.2,
+        "ep2_mul_glv": 10.49,
+        "gt_exp": 4.4,
+        "miller": 17.98,
+        "final_exp": 5.43,
+        "pairing": 4.54,
+        "ep_in_subgroup": 48.67,
+        "ep2_in_subgroup": 7.85,
+        "hash_to_g1": 5.13,
+        "hash_to_g2": 9.21
       }
     }
+  },
+  "fp_mul_backend": "x86-64 mulx/adcx/adox, chosen at runtime from CPUID (issue #7). Set ELIPS_NO_ASM=1 before the process starts to record the portable C instead.",
+  "fp_addsub_backend": "x86-64 adc/sbb/cmov (issue #37). Baseline x86-64, so it needs no CPUID check and is always on. ELIPS_NO_ASM_ADDSUB=1 records the portable C for this pair alone, which is how its 1.58x was measured without moving fp_mul at the same time.",
+  "results": {
+    "ep_mul": {
+      "median": 184.556,
+      "min": 182.897,
+      "max": 196.714,
+      "spread_pct": 7.49
+    },
+    "ep_mul_glv": {
+      "median": 129.764,
+      "min": 128.632,
+      "max": 138.897,
+      "spread_pct": 7.91
+    },
+    "ep2_mul": {
+      "median": 410.407,
+      "min": 407.549,
+      "max": 443.092,
+      "spread_pct": 8.66
+    },
+    "ep2_mul_glv": {
+      "median": 272.182,
+      "min": 270.484,
+      "max": 312.167,
+      "spread_pct": 15.31
+    },
+    "gt_exp": {
+      "median": 746.514,
+      "min": 735.01,
+      "max": 843.48,
+      "spread_pct": 14.53
+    },
+    "gt_exp_ct": {
+      "median": 311.606,
+      "min": 309.654,
+      "max": 330.692,
+      "spread_pct": 6.75
+    },
+    "miller": {
+      "median": 335.679,
+      "min": 331.866,
+      "max": 351.663,
+      "spread_pct": 5.9
+    },
+    "final_exp": {
+      "median": 473.737,
+      "min": 467.559,
+      "max": 509.279,
+      "spread_pct": 8.81
+    },
+    "pairing": {
+      "median": 972.835,
+      "min": 954.855,
+      "max": 1346.953,
+      "spread_pct": 40.3
+    },
+    "ep_in_subgroup": {
+      "median": 70.068,
+      "min": 69.418,
+      "max": 75.496,
+      "spread_pct": 8.67
+    },
+    "ep2_in_subgroup": {
+      "median": 68.077,
+      "min": 67.499,
+      "max": 71.347,
+      "spread_pct": 5.65
+    },
+    "hash_to_g1": {
+      "median": 228.046,
+      "min": 225.626,
+      "max": 242.197,
+      "spread_pct": 7.27
+    },
+    "hash_to_g2": {
+      "median": 596.56,
+      "min": 589.594,
+      "max": 637.581,
+      "spread_pct": 8.04
+    },
+    "bls_sign": {
+      "median": 877.354,
+      "min": 872.293,
+      "max": 967.087,
+      "spread_pct": 10.8
+    },
+    "bls_verify": {
+      "median": 2208.907,
+      "min": 2188.35,
+      "max": 2356.541,
+      "spread_pct": 7.61
+    }
+  },
+  "reps": 21,
+  "inner": 60,
+  "scalar_multiplication": "Secret scalars go through ep_mul_glv and ep2_mul_glv as of issue #38. They used the plain ladders until #30 and #32 were fixed; see the note at the top of src/bls/bls.c for the structural and statistical evidence that was required before switching.",
+  "wasm": {
+    "_comment": "bindings/js/bench.mjs on the SAME machine and the same commit, rebuilt from src with emcc. It measures the same bls_sign and bls_verify the native column does, with the same interleaved structure, which is what makes the ratio in README.md mean anything. Median of three independent runs of 21 reps.",
+    "runtime": "node v22.22.2",
+    "emcc": "6.0.9",
+    "reps": 21,
+    "bls_sign": 5760.4,
+    "bls_verify": 15280.6
   }
 }

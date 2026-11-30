@@ -1,36 +1,218 @@
-# ELiPS — Efficient Library for Pairing-based Systems
+# ELiPS
 
-Pairing-based cryptography over BN and BLS12 curves, built on GMP.
+Pairing-based cryptography over BLS12 and BN curves, in C, with no runtime
+dependencies.
 
-> **Status: under active modernization.** See [`MODERNIZATION_PLAN.md`](MODERNIZATION_PLAN.md)
-> for the roadmap and [`PROGRESS.md`](PROGRESS.md) for what has landed.
->
-> The API is `include/elips/*.h`: fixed-width Montgomery arithmetic,
-> constant-time scalar multiplication, standard serialization and RFC 9380
-> hash-to-curve. The original runtime-curve `mpz_t` layer under
-> `include/ELiPS_bn_bls/` was retired by
-> [issue #17](https://github.com/eNipu/elips_bn_bls/issues/17), taking with it
-> the wrong-exponent final exponentiation of
-> [issue #16](https://github.com/eNipu/elips_bn_bls/issues/16) and the two
-> global-state defects that depended on it.
+If you are here to **verify a BLS signature**, start below. If you are here for
+the **pairing itself**, skip to [the C library](#the-c-library).
 
-## Requirements
+**[Try it in your browser](https://enipu.github.io/elips_bn_bls/demo/)** — many
+signatures collapsing into one, computed in the page, no backend.
 
-- CMake 3.16 or newer
-- A C11 compiler
-- [GMP](https://gmplib.org/) (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS)
+---
+
+## Quick start
+
+BLS signatures on BLS12-381: 32-byte secret keys, 48-byte public keys, 96-byte
+signatures, and any number of signatures aggregate into one that is still 96
+bytes.
+
+> The `elips` packages are **not on PyPI or npm yet**. Until they are, install
+> from a clone. Everything below is a command you can paste.
+
+### Python
+
+```bash
+git clone https://github.com/eNipu/elips_bn_bls
+pip install ./elips_bn_bls/bindings/python
+```
+
+A C compiler is the only requirement. There is no system library to install.
+
+```python
+import elips
+
+sk  = elips.keygen()
+pk  = elips.sk_to_pk(sk)
+sig = elips.sign(sk, b"hello")
+
+elips.verify(pk, b"hello", sig)          # returns None, or raises
+```
+
+**Verification raises; it does not return a boolean.** A verify that returns a
+value invites `if verify(...): accept()`, which is wrong in the direction that
+matters. Returning `None` makes that branch never fire, so the mistake shows up
+on the first *valid* signature rather than on the first forged one.
+
+```python
+try:
+    elips.verify(pk, msg, sig)
+except elips.ElipsError:
+    reject()
+```
+
+Aggregation, which is the reason to choose BLS at all:
+
+```python
+agg = elips.aggregate([elips.sign(sk, m) for sk, m in zip(sks, msgs)])
+len(agg)                                 # 96, whatever the number of signers
+elips.aggregate_verify(pks, msgs, agg)
+```
+
+Full reference: [`bindings/python/README.md`](bindings/python/README.md).
+
+### JavaScript and the browser
+
+```bash
+cd elips_bn_bls/bindings/js
+. /path/to/emsdk/emsdk_env.sh && ./build.sh
+```
+
+```js
+import { load } from "./elips.mjs";
+const elips = await load();
+
+const sk  = elips.keygen();
+const pk  = elips.skToPk(sk);
+const msg = new TextEncoder().encode("hello");
+const sig = elips.sign(sk, msg);
+
+elips.verify(pk, msg, sig);              // returns undefined, or throws
+```
+
+One 68 KB file with the WebAssembly embedded, so there is no `.wasm` path to
+configure and it works the same from a `<script type="module">` tag, a bundler
+and node.
+
+Full reference: [`bindings/js/README.md`](bindings/js/README.md).
+
+## What this is, and what it is not
+
+**It is** an implementation of `draft-irtf-cfrg-bls-signature` on BLS12-381,
+proof-of-possession scheme, minimal-pubkey-size — the variant Ethereum uses.
+Every operation is checked against
+[py_ecc](https://github.com/ethereum/py_ecc), an independent implementation, on
+every build, in both directions, because an implementation can be
+self-consistently wrong and pass a one-way check. The field arithmetic,
+hash-to-curve and pairing underneath are pinned against RFC 9380's published
+vectors and against a Python oracle written from the defining equations.
+
+The parts that handle a secret key are constant time, and that is tested rather
+than asserted: a statistical timing test and a scan of the generated object
+code both run on every build. See
+[Constant time](CONTRIBUTING.md#constant-time) for what each one catches and
+why both are needed.
+
+**It is not audited.** Implementing the draft and agreeing with another
+implementation is a different claim from having been reviewed by a
+cryptographer. No formal review has happened. Do not use it to protect
+anything that matters yet.
+
+## Performance
+
+Intel(R) Xeon(R) Processor @ 2.10GHz, both columns on that one machine, medians
+over 21 interleaved reps. Reproduce with `bench_BLS12_381` and
+`bindings/js/bench.mjs`, which measure the same two operations the same way;
+the full record is in [`bench/baseline.json`](bench/baseline.json).
+
+| | native | WebAssembly | |
+|---|---|---|---|
+| sign | 0.88 ms | 5.76 ms | 6.6x |
+| verify | 2.21 ms | 15.28 ms | 6.9x |
+| pairing | 0.97 ms | | |
+
+Read the medians, not the spreads. Individual rows swing 5% to 40% on this
+machine, but the medians agree across independent runs to within 1%, which is
+the check that matters. The one exception is `ep2_in_subgroup`, which is small
+enough that 2% of it is noise.
+
+These are on a **slower machine than the previous table**, which was recorded
+at 2.80GHz. Comparing the two directly understates the change: signing is 32%
+faster and verification 25% faster on a host running 25% slower. The
+WebAssembly column moved further still, because most of the recent work is
+portable C that reaches both columns, while the x86-64 assembly reaches only
+one.
+
+The browser is slower for a structural reason rather than a missing
+optimisation: `wasm32` has no 64×64 → 128 bit multiply, so every field
+multiplication goes through a software helper and a pairing is tens of
+thousands of them. Native x86-64 and AArch64 do it in one instruction.
+
+The gap moves with whichever column a change reaches. x86-64 assembly for
+`fp_add` and `fp_sub` sped up the native column by 1.58x and did nothing for
+WebAssembly, which cannot use it, widening it to roughly 8x. Signing through
+GLV then narrowed it again — that one is portable C, so it took 16.9% off
+native signing and 18.5% off WebAssembly. Jacobian coordinates for G2 are the
+same kind of change and narrowed it again, from 7.5x to 6.9x on verification.
+
+---
+
+# The C library
+
+The layer the bindings are built on. Two headers matter:
+`include/elips/bls.h` for signatures, and `include/elips/pairing.h` with its
+neighbours for the pairing itself.
 
 ## Build
+
+Requirements are CMake 3.16 or newer and a C11 compiler. That is all: **the
+library has no runtime dependencies**. Nothing under `src/` includes a
+third-party header, and the installed library links nothing but libc.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-### Choosing a curve
+Building the test suite additionally needs GMP, which is used as an
+independent oracle rather than by the library. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-The modern arithmetic is compiled for one curve: the field width has to be a
-compile-time constant for the loops to unroll. Pick it with `ELIPS_CURVE`:
+## Signatures, in C
+
+```c
+#include "elips/bls.h"
+
+uint8_t sk[ELIPS_BLS_SK_BYTES], pk[ELIPS_BLS_PK_BYTES];
+uint8_t sig[ELIPS_BLS_SIG_BYTES];
+
+elips_bls_keygen_random(sk);
+elips_bls_sk_to_pk(pk, sk);
+elips_bls_sign(sig, sk, msg, msg_len);
+
+if (elips_bls_verify(pk, msg, msg_len, sig) == ELIPS_BLS_OK) {
+    /* good */
+}
+```
+
+Nothing returns a boolean; every function returns `ELIPS_BLS_OK`, which is
+zero, or a negative code. `if (elips_bls_verify(...))` is therefore true on
+*failure*, which is the safe way round. Link against `ELiPS::bls`.
+
+`elips_bls` is a separate CMake target that consumes only the public headers of
+the core, so a project that wants the pairing and not the protocol can ignore
+it entirely.
+
+## Install and consume
+
+```bash
+cmake --install build --prefix /usr/local
+```
+
+```cmake
+find_package(ELiPS REQUIRED)
+target_link_libraries(app PRIVATE ELiPS::arith)   # or ELiPS::bls
+```
+
+`ELiPS_CURVE` is set in the package config so a consumer can read back which
+curve was installed. No dependency is imposed on the consumer.
+
+## Curves
+
+The library is compiled for one curve, chosen with `-DELIPS_CURVE`.
+**Use BLS12-381 unless you have a reason not to**: it is the only one with a
+specification, so it is the only one that interoperates. BLS12-461, BN-462 and
+KSS16 are also supported, and the signature layer is BLS12-381 only.
 
 ```bash
 cmake -B build -DELIPS_CURVE=BLS12_381    # default, and the only standardised one
@@ -39,121 +221,18 @@ cmake -B build -DELIPS_CURVE=BN_462
 cmake -B build -DELIPS_CURVE=KSS16        # original KSS16 (k = 16, y^2 = x^3 + x)
 ```
 
-That choice decides which library is installed and what
-`find_package(ELiPS)` hands back as `ELiPS::arith`; `ELiPS_CURVE` is set in the
-package config so a consumer can read it back. The test suite always builds all
-curves regardless, because the vectors have to cover all of them.
-
-**Use BLS12-381 unless you have a reason not to.** It is the curve with a
-specification, so it is the one whose generators, encodings and hash-to-curve
-outputs match other implementations byte for byte.
-
-### KSS16
-
-`ELIPS_CURVE=KSS16` selects the original Kachisa–Schaefer–Scott curve with
+The test suite always builds all four curves, because the vectors have to
+cover all of them. KSS16 is the original Kachisa–Schaefer–Scott curve with
 embedding degree 16: a 339-bit prime field, curve **y² = x³ + x**, and G2
 realised directly in E(Fp16) (there is no small-parameter twist at k = 16).
-The pairing API is `kss16_pairing` / `kss16_tate_pairing` in
+Its pairing API is `kss16_pairing` / `kss16_tate_pairing` in
 `include/elips/kss16_pairing.h`, with the Fp16 tower in `include/elips/fp16.h`;
-`elips/pairing.h` includes it transparently. The ate loop runs over t − 1 and
-the final exponentiation is (p¹⁶ − 1)/r, split as (p⁸ − 1) times a
-precomputed hard exponent. All curve constants live in
-`include/elips/kss16_params.h` and were verified against an independent
-Python oracle. See [`BILINEARITY.md`](BILINEARITY.md) for why the
-pairing is bilinear and how the tests prove it numerically on every curve.
+`elips/pairing.h` includes it transparently. All curve constants live in
+`include/elips/kss16_params.h` and were verified against an independent Python
+oracle. See [`BILINEARITY.md`](BILINEARITY.md) for why the pairing is bilinear
+and how the tests prove it numerically on every curve.
 
-## Test
-
-```bash
-ctest --test-dir build --output-on-failure
-```
-
-The suite runs known-answer vectors for BN-462, BLS12-461, BLS12-381 and KSS16
-(field, curve, pairing and RFC 9380 hash-to-curve), property tests including
-subgroup order checks, edge cases and aliasing contracts, timing-leakage tests
-with a negative control, the three examples, and negative controls that confirm
-the vector runners actually detect corrupted input. Bilinearity itself is
-tested explicitly on every curve — e([a]P, Q) == e(P,Q)^a, e(P, [b]Q) ==
-e(P,Q)^b, e([a]P, [b]Q) == e(P,Q)^(ab), e(P1+P2, Q) == e(P1,Q)·e(P2,Q),
-e^r == 1 and e(G1,G2) != 1 — see `test/edge_test.c` (BLS12/BN) and
-`test/kss16_pairing_test.c` (KSS16), and
-[`BILINEARITY.md`](BILINEARITY.md) for the mathematical explanation.
-
-`-DELIPS_WERROR=ON` turns warnings into errors. CI sets it, so a warning cannot
-reach the branch; it is off by default so a contributor is not blocked by
-whatever their compiler happens to emit.
-
-## Install
-
-```bash
-cmake --install build --prefix /usr/local
-```
-
-Then from a downstream project:
-
-```cmake
-find_package(ELiPS REQUIRED)
-target_link_libraries(your_target PRIVATE ELiPS::arith)   # the modern layer
-```
-
-```c
-#include "elips/hash_to_curve.h"
-#include "elips/serialize.h"
-#include "elips/pairing.h"
-
-static const char DST[] = "MY-PROTOCOL-V01-CS01-" ELIPS_H2C_SUITE_G1;
-
-ep_t P;  ep2_t Q;  fp12_t z;
-elips_hash_to_g1(&P, msg, msg_len, (const uint8_t *)DST, sizeof DST - 1);
-ep2_generator(&Q);
-if (!elips_pairing(z, &P, &Q)) { /* a point failed validation */ }
-
-uint8_t enc[EP_SER_COMPRESSED_BYTES];
-ep_write_compressed(enc, &P);
-```
-
-A verification equation should be one call, not several pairings compared
-afterwards. `elips_pairing_multi` shares one Miller loop and one final
-exponentiation across every term, which is 1.45x for the two-term case on
-BLS12-381 and 2.24x at sixteen terms:
-
-```c
-/* e(-sigma, G2) * e(H(m), pk) == 1 */
-ep_t  Ps[2];  ep2_t Qs[2];
-ep_neg(&Ps[0], &sig);   ep2_generator(&Qs[0]);
-ep_copy(&Ps[1], &h);    ep2_copy(&Qs[1], &pk);
-
-fp12_t prod, one;
-fp12_set_one(one);
-int ok = elips_pairing_multi(prod, Ps, Qs, 2) && fp12_eq(prod, one);
-```
-
-When the G2 arguments are reused, which in a verification they are, precompute
-the line functions once and replay them. That removes the G2 point arithmetic
-from the loop entirely:
-
-```c
-ep2_prec_t pc[2];                 /* built once, per fixed Q */
-if (!ep2_precompute(&pc[0], &G2)) { /* Q is not in G2 */ }
-if (!ep2_precompute(&pc[1], &pk)) { /* ... */ }
-
-/* then, for each verification */
-int ok = elips_pairing_multi_prec(prod, Ps, pc, 2) && fp12_eq(prod, one);
-```
-
-`ep2_precompute` checks the subgroup itself, because a table has no point left
-to check afterwards. A table costs about two Miller loops to build and 20 KB
-(BLS12-381) to hold, so it pays from the second use onward.
-
-| | BLS12-381 | BN-462 |
-|---|---|---|
-| Miller loop, precomputed vs direct | 1.58x | 1.48x |
-| one pairing | 1.33x | 1.55x |
-| 2-term product vs 2 separate pairings | 2.02x | 2.52x |
-| 8-term product vs 8 separate pairings | 3.85x | 4.58x |
-
-`ELiPS::elips` is kept as an alias of the same library, so a build file written
-against the old name still configures.
+Sizes, generators, encodings and the BLS12 `e³` convention: [`CURVES.md`](CURVES.md).
 
 ## Examples
 
@@ -164,100 +243,27 @@ by CTest so they cannot rot:
 ./build/examples/elips_example_pairing   # bilinearity, validation, timing
 ./build/examples/elips_example_hash      # hash-to-curve, encodings, what the
                                          # deserializer refuses and why
-./build/examples/elips_example_bls       # a BLS signature end to end, with
-                                         # aggregation and its rogue-key caveat
+./build/examples/elips_example_bls       # the pairing identity behind BLS,
+                                         # built from the low-level API
 ```
 
-The BLS one is a demonstration of this API, not a signature implementation to
-deploy: it uses its own domain separation tag rather than the IETF ciphersuite,
-and it has no proof of possession, which aggregation needs. The file says so at
-the top and explains what a real one would add.
+The BLS example predates `elips/bls.h` and builds a signature scheme out of the
+primitives by hand. It is useful for seeing what the pairing is doing and is
+explicitly not a scheme to deploy: it uses its own domain separation tag rather
+than the IETF ciphersuite and has no proof of possession. **Use
+`elips/bls.h`**, which has both.
 
-## Sanitizer builds
+---
 
-```bash
-cmake -B build-asan -DCMAKE_BUILD_TYPE=Asan     # address + undefined
-cmake -B build-ubsan -DCMAKE_BUILD_TYPE=Ubsan   # undefined only
-```
+## How it fits together
 
-MemorySanitizer is not wired up: it needs every dependency instrumented, and
-GMP is not, so it would report noise rather than findings.
+Module layout, the layering and why the boundaries are where they are:
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Test oracle
+## Contributing
 
-`tools/reference/` holds an independent Python implementation of the field
-tower, curve arithmetic and the optimal ate pairing, written from the defining
-equations rather than from `src/`. It generates the vectors in `test/kat/` and
-is what found the final exponentiation defect.
-
-```bash
-python3 tools/reference/selftest.py        # field axioms and tower relations
-python3 tools/reference/h2c_ref.py         # RFC 9380 maps, isogenies, SvdW
-python3 tools/reference/gen_vectors.py test/kat          # field and curve
-python3 tools/reference/gen_pairing_vectors.py test/kat  # the pairing itself
-python3 tools/reference/gen_h2c_vectors.py test/kat      # hash to curve
-python3 tools/reference/subgroup_ref.py    # subgroup tests, derived and proved
-python3 tools/reference/divstep_ref.py     # inversion model and its iteration count
-python3 tools/reference/karabina_ref.py    # compressed squaring: derive, then decide
-python3 tools/reference/gen_subgroup_vectors.py test/kat  # accept/reject points
-python3 tools/reference/trace_finalexp.py  # exponent of each final-exp chain
-python3 tools/reference/normalized_miller_ref.py  # experimental 8M2 prepared-line kernel
-```
-
-`normalized_miller_ref.py` is a Python-only research prototype, not a change to
-the C pairing. It tests a normalized, subfield-scaled line multiplication that
-uses eight Fp2 multiplications instead of fifteen. Raw Miller values change;
-final-exponentiated values must match the pairing vectors. It also checks
-multi-pairing, normalization costs, and invalid inputs. It makes no claim of
-novelty or constant-time execution.
-
-`trace_finalexp.py` also produces no vectors. It walks the
-two `pairing_final_exp_fast` chains in `src/pairing/miller.c` symbolically,
-tracking the exponent rather than the field element, and asserts that each
-computes what its comment claims: `lambda` for BN, `3*lambda` for BLS12. A
-numeric vector says the answer is right today; this says the chain is the
-right chain, and fails if an edit changes its exponent.
-
-Every suite in `test/` is driven by these vectors, so the library is checked
-against a Python implementation written from the defining equations rather than
-against a second C implementation of the same ideas. That distinction is why the
-pairing reference survived retiring the old layer: the oracle was never the old
-code.
-
-A useful structural fact: the tower collapses to a single polynomial. Since
-`v = w²` and `1+u = v³ = w⁶`, we have `u = w⁶−1` and therefore
-
-```
-Fp12 = Fp[w] / (w¹² − 2w⁶ + 2)
-```
-
-which is irreducible over all three primes. Sage can build exactly this field
-rather than an abstract `GF(p¹²)`, so its pairing is comparable coefficient by
-coefficient.
-
-## Curves
-
-| Curve | p | r | Generators | Serialized G1 / G2 | hash-to-curve |
-|---|---|---|---|---|---|
-| BLS12-381 | 381 bits | 255 bits | from the specification | 48 / 96 bytes | RFC 9380 `SSWU_RO_`, byte-exact |
-| BLS12-461 | 461 bits | 308 bits | generated | 58 / 116 bytes | RFC 9380 `SVDW_RO_`, no registered suite |
-| BN-462 | 462 bits | 462 bits | generated | 59 / 118 bytes | RFC 9380 `SVDW_RO_`, no registered suite |
-
-Sizes are the compressed encodings; uncompressed is twice each. BN-462 needs one
-byte more than its field width because the three flag bits do not fit otherwise.
-
-Only BLS12-381 has a specification to conform to. For it, the generators, the
-point encodings and the hash-to-curve outputs are pinned against the published
-values and match any conforming implementation. The other two curves have no
-standard, so their vectors pin self-consistency rather than interoperability.
-
-**On BLS12 the pairing returns `e³`, not `e`.** That is a property of the
-standard final-exponentiation chain, which RELIC and the original library also
-use, and not a defect: since `gcd(3, r) = 1` it is still bilinear and
-non-degenerate, so any protocol that only compares pairings is unaffected. Raw
-values will not match an implementation that outputs `e`; use
-`pairing_final_exp_plain` when the exact value is needed. On BN the value is
-`e` exactly.
+Build and test instructions, the sanitizer builds, the constant-time checks and
+the Python reference oracle: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 

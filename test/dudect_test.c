@@ -56,6 +56,18 @@
 #include "elips/random.h"
 #include "elips/hash_to_curve.h"
 
+/* Internal, not public API: the reduction that replaced GMP's mpn_sec_div_r.
+ * It is reachable because src/ is on the include path for this target. */
+#include "arith/wide.h"
+
+/* The signature layer, when this binary is the BLS12-381 one. Signing is the
+ * only place in the library where a scalar is a long-term secret, so it is the
+ * one that most needs a timing test. Guarded because dudect_test is also built
+ * against BN-462, and elips_bls is BLS12-381 only by design. */
+#ifdef ELIPS_DUDECT_HAS_BLS
+#include "elips/bls.h"
+#endif
+
 /* ---------------------------------------------------------------- timing --- */
 
 static inline uint64_t cycles(void)
@@ -172,6 +184,8 @@ typedef struct {
     ep_t    P;
     ep2_t   Q;
     uint8_t msg[H2C_MSG_LEN];
+    limb_t  wide[2 * FP_LIMBS + 2];
+    uint8_t sk[32];
 } input_t;
 
 static ep_t  g1;
@@ -190,6 +204,7 @@ static void prep_fp_pair(input_t *in, int c)
 }
 static void run_fp_mul(const input_t *in)     { fp_mul(sink_fp, in->a, in->b); }
 static void run_fp_add(const input_t *in)     { fp_add(sink_fp, in->a, in->b); }
+static void run_fp_sub(const input_t *in)     { fp_sub(sink_fp, in->a, in->b); }
 static void run_fp_inv(const input_t *in)     { fp_inv(sink_fp, in->a); }
 /* The negative control. fp_inv_vartime is documented as variable time and is
  * only ever called on public values; here it is called on secrets on purpose,
@@ -199,6 +214,65 @@ static void run_fp_inv(const input_t *in)     { fp_inv(sink_fp, in->a); }
 static void run_fp_inv_vt(const input_t *in)  { fp_inv_vartime(sink_fp, in->a); }
 static void run_fp_cselect(const input_t *in)
 { fp_cselect(sink_fp, in->a, in->b, (limb_t)0 - (in->a[0] & 1)); }
+
+/* elips_mod_wide, at the width hash_to_field calls it with.
+ *
+ * This is the routine that replaced GMP's mpn_sec_div_r, and it is the one
+ * place in the library where a secret is reduced modulo a public modulus:
+ * hash_to_curve runs it on a value derived from the message, which is usually
+ * the thing the caller is hiding. If its running time depended on that value,
+ * every hash-to-curve in the library would leak.
+ *
+ * The fixed class is a pinned pseudorandom value, not zero and not one. A
+ * degenerate fixed class measures the hardware multiplier rather than the
+ * control flow; PROGRESS.md records what that cost to learn. */
+#define MODWIDE_NN ((int)((ELIPS_H2C_L + 7) / 8))
+
+static void prep_wide(input_t *in, int c)
+{
+    if (c) {
+        elips_random_bytes(in->wide, (size_t)MODWIDE_NN * sizeof(limb_t));
+    } else {
+        uint64_t z = 0;
+        for (int i = 0; i < MODWIDE_NN; i++) {
+            uint64_t x = (z += 0x9e3779b97f4a7c15ULL);
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            in->wide[i] = (limb_t)(x ^ (x >> 31));
+        }
+    }
+}
+
+static limb_t sink_wide[2 * FP_LIMBS + 2];
+
+#ifdef ELIPS_DUDECT_HAS_BLS
+/* The fixed class is a real key from a pinned seed, not zero and not one. A
+ * degenerate fixed class measures the hardware multiplier rather than the
+ * control flow; PROGRESS.md records what that cost to learn here. */
+static uint8_t sink_sig[ELIPS_BLS_SIG_BYTES];
+
+static void prep_bls_sign(input_t *in, int c)
+{
+    uint8_t ikm[32];
+    if (c) {
+        elips_random_bytes(ikm, sizeof ikm);
+    } else {
+        for (int i = 0; i < 32; i++) ikm[i] = (uint8_t)(0x9e * (i + 1) + 0x37);
+    }
+    elips_bls_keygen(in->sk, ikm, sizeof ikm);
+}
+
+static void run_bls_sign(const input_t *in)
+{
+    elips_bls_sign(sink_sig, in->sk, (const uint8_t *)"dudect", 6);
+}
+#endif
+
+static void run_mod_wide(const input_t *in)
+{
+    memcpy(sink_wide, in->wide, (size_t)MODWIDE_NN * sizeof(limb_t));
+    elips_mod_wide(sink_wide, MODWIDE_NN, FP_MODULUS, (int)FP_LIMBS);
+}
 
 /* The fixed class must be a REPRESENTATIVE secret, not a degenerate one.
  *
@@ -345,8 +419,16 @@ typedef struct {
 static const target_t TARGETS[] = {
     { "fp_mul",      prep_fp_pair, run_fp_mul,     200, 20000, 0 },
     { "fp_add",      prep_fp_pair, run_fp_add,     200, 20000, 0 },
+    /* fp_sub has its own assembly as of #37, and it reduces by adding a
+     * masked p rather than by cmov, so it is a different shape from fp_add
+     * and is timed separately rather than assumed to follow it. */
+    { "fp_sub",      prep_fp_pair, run_fp_sub,     200, 20000, 0 },
     { "fp_cselect",  prep_fp_pair, run_fp_cselect, 200, 20000, 0 },
     { "fp_inv",      prep_fp_pair, run_fp_inv,       1, 20000, 0 },
+    { "mod_wide",    prep_wide,    run_mod_wide,    20, 20000, 0 },
+#ifdef ELIPS_DUDECT_HAS_BLS
+    { "bls_sign",    prep_bls_sign, run_bls_sign,     1,  1000, 0 },
+#endif
     { "ep_mul",      prep_scalar,  run_ep_mul,       1,  3000, 0 },
     { "ep2_mul",     prep_scalar,  run_ep2_mul,      1,  2000, 0 },
     { "ep2_mul_glv", prep_scalar,  run_ep2_glv,      1,  2000, 0 },
@@ -367,7 +449,55 @@ static const target_t TARGETS[] = {
 
 /* --------------------------------------------------------------- driver ---- */
 
-static double measure(const target_t *tg, long n)
+/* THE NOISE CEILING, MEASURED RATHER THAN REMEMBERED.
+ *
+ * The problem this solves: max_abs_t is the largest of 21 correlated crops, and
+ * how large that gets under the null depends on the machine and on how long the
+ * measured operation is. A single fp_mul is ~50 ns and reads 1 to 3. One fp_inv
+ * is 3*FP_BITS divsteps, a window wide enough to catch a preemption, and reads
+ * 4 to 18 on a quiet machine and into the twenties on a shared runner. One
+ * global constant cannot be right for both, and issue #32 is what happens when
+ * it is asked to be: fp_inv, constant time by construction, tripping a gate
+ * calibrated on a different target on a different runner.
+ *
+ * So the ceiling is measured here, on this machine, for this target, from the
+ * measurements just taken: shuffle the class labels and recompute. The two
+ * groups are then drawn from one population by construction, so whatever |t|
+ * comes out is noise and nothing else. Do it NPERM times and the real reading
+ * is simply another draw from the same distribution if the routine does not
+ * leak. "It beat every one of them" is then a permutation test at
+ * p < 1/(NPERM+1), with no threshold to calibrate and nothing to re-measure
+ * when the CI image changes.
+ *
+ * Note what it does NOT do: relabelling a routine that really leaks mixes its
+ * two timing populations together, which pushes the null DOWN, not up. A leak
+ * cannot raise its own bar.
+ *
+ * The labels here are a plain splitmix64, not elips_random_bytes. They decide
+ * nothing secret, and the real class labels below take one syscall each, which
+ * is already more than this is worth. */
+#define NPERM 19
+
+static double perm_ceiling(const uint64_t *ticks, long n, uint64_t seed)
+{
+    uint8_t *lab = malloc((size_t)n);
+    if (!lab) return 0.0;
+    double worst = 0.0;
+    for (int p = 0; p < NPERM; p++) {
+        for (long i = 0; i < n; i++) {
+            uint64_t x = (seed += 0x9e3779b97f4a7c15ULL);
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            lab[i] = (uint8_t)((x >> 31) & 1u);
+        }
+        double v = max_abs_t(ticks, lab, n, NULL);
+        if (v > worst) worst = v;
+    }
+    free(lab);
+    return worst;
+}
+
+static double measure(const target_t *tg, long n, double *ceiling_out)
 {
     input_t  *in    = malloc((size_t)n * sizeof *in);
     uint64_t *ticks = malloc((size_t)n * sizeof *ticks);
@@ -391,6 +521,11 @@ static double measure(const target_t *tg, long n)
     }
 
     double t = max_abs_t(ticks, cls, n, NULL);
+    if (ceiling_out) {
+        uint64_t seed = 0;
+        if (elips_random_bytes(&seed, sizeof seed) != 0) seed = (uint64_t)n;
+        *ceiling_out = perm_ceiling(ticks, n, seed);
+    }
     free(in); free(ticks); free(cls);
     return t;
 }
@@ -429,7 +564,15 @@ int main(int argc, char **argv)
      * already saturated at n=2000, so requiring growth reported two genuine
      * leaks out of six as clean. A gate that misses real leaks is worse than
      * one that occasionally cries wolf, so magnitude decides and the larger
-     * sample is used only to make that magnitude a steadier reading. */
+     * sample is used only to make that magnitude a steadier reading.
+     *
+     * 25 IS NOW A FLOOR, NOT THE WHOLE TEST. It is still the smallest effect
+     * this file is willing to call a leak, and the sensitivity control still
+     * pins it from above. What it is no longer asked to be is the noise
+     * ceiling for every target on every runner, which is the job it was
+     * quietly doing and failing at -- see the note on perm_ceiling and issue
+     * #32. A reading must now clear 25 AND beat the ceiling measured from its
+     * own samples. */
     const long   CONFIRM_SCALE = 4;
     const double T_CONFIRM = 25.0;
 
@@ -442,11 +585,11 @@ int main(int argc, char **argv)
         ran++;
 
         long n = override_n > 0 ? override_n : tg->dflt;
-        double t = measure(tg, n);
+        double t = measure(tg, n, NULL);
         if (t < 0.0) { printf("  [FAIL ] %-16s out of memory\n", tg->name); fails++; continue; }
 
         int leaking = 0;
-        double t2 = -1.0;
+        double t2 = -1.0, ceiling = -1.0;
         if (t > T_LEAK) {
             /* Anything over T_LEAK is only a suspicion. Re-measure with four
              * times the data and judge that reading, which is both steadier
@@ -455,8 +598,15 @@ int main(int argc, char **argv)
              * it is much weaker than it sounds: a second sample taken a second
              * later on a shared runner sees the same noise burst as the first.
              * See the note on T_CONFIRM above. */
-            t2 = measure(tg, n * CONFIRM_SCALE);
-            leaking = (t2 > T_CONFIRM);
+            t2 = measure(tg, n * CONFIRM_SCALE, &ceiling);
+            if (t2 < 0.0) {
+                printf("  [FAIL ] %-16s out of memory\n", tg->name);
+                fails++; continue;
+            }
+            /* Both, and for different reasons. Above the ceiling says the
+             * difference is not this machine's noise; above T_CONFIRM says it
+             * is big enough to be worth calling a leak at all. */
+            leaking = (t2 > T_CONFIRM) && (t2 > ceiling);
         }
 
         const char *verdict;
@@ -473,8 +623,9 @@ int main(int argc, char **argv)
         }
 
         if (t2 >= 0.0)
-            printf("  [%s] %-16s max|t| = %8.2f (n=%ld)  ->  %8.2f (n=%ld)%s\n",
-                   verdict, tg->name, t, n, t2, n * CONFIRM_SCALE,
+            printf("  [%s] %-16s max|t| = %8.2f (n=%ld)  ->  %8.2f (n=%ld), "
+                   "noise ceiling %.2f%s\n",
+                   verdict, tg->name, t, n, t2, n * CONFIRM_SCALE, ceiling,
                    tg->expect_leak ? "  <- negative control, must leak" : "");
         else
             printf("  [%s] %-16s max|t| = %8.2f  (n=%ld)%s\n",

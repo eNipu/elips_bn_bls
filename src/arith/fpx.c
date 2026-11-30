@@ -31,7 +31,8 @@ void fp2_cselect(fp2_t r, const fp2_t a, const fp2_t b, limb_t mask)
 int fp2_is_zero(const fp2_t a) { return fp_is_zero(a[0]) & fp_is_zero(a[1]); }
 int fp2_eq(const fp2_t a, const fp2_t b) { return fp_eq(a[0], b[0]) & fp_eq(a[1], b[1]); }
 
-void fp2_mul(fp2_t r, const fp2_t a, const fp2_t b)
+/* The dispatching fp2_mul is below the lazy block, beside fp6_mul's. */
+static void fp2_mul_eager(fp2_t r, const fp2_t a, const fp2_t b)
 {
     /* (a0 + a1 u)(b0 + b1 u) = (a0b0 - a1b1) + ((a0+a1)(b0+b1) - a0b0 - a1b1) u,
      * using u^2 = -1. Three multiplies rather than four. */
@@ -111,7 +112,158 @@ void fp6_mul_v(fp6_t r, const fp6_t a)
     fp2_copy(r[2], c1);
 }
 
-void fp6_mul(fp6_t r, const fp6_t a, const fp6_t b)
+/* ------------------------------------------------------- lazy Fp6 ------
+ *
+ * Eighteen fused multiply-and-reduce become eighteen raw products and SIX
+ * reductions, one per output coefficient. That is what blst does and what this
+ * library did not, and it is worth 6.1% of the miller loop and 13.6% of a GT
+ * exponentiation, measured.
+ *
+ * It took three assembly routines, and the reason is instructive. The same
+ * algorithm written in plain C is 22.5% SLOWER than the eager tower: the
+ * 768-bit intermediates cost more in function prologues and carry handling
+ * than the reductions they save. See PAIRING-PERFORMANCE.md for each step.
+ *
+ * Requires BMI2 and ADX, the same requirement as the fused multiply, so the
+ * choice is the same one fp_mul already made at startup. Everything else --
+ * the 8-limb curves, non-x86-64, and any machine without ADX -- takes the
+ * eager path below, unchanged.
+ */
+#if (FP_LIMBS == 6) && defined(__x86_64__) && !defined(__ILP32__)
+#define ELIPS_HAVE_LAZY_FP6 1
+
+/* EXPERIMENT: Fp6 multiply with the reductions amortised 3:1.
+ * Six wide Fp2 products, combined at 768 bits, reduced once per output
+ * coefficient. Algebra identical to bench/lazy_kernels.c, which is
+ * differential-checked against the eager form. */
+void elips_fp_mulw_6_x86_64(limb_t w[12], const limb_t a[6], const limb_t b[6]);
+void elips_fp_redcw_6_x86_64(limb_t r[6], const limb_t w[12], const limb_t p[6], limb_t n0);
+
+typedef limb_t fpw_t[12];
+
+/* p*R has six zero low limbs, so the conditional only touches the high half. */
+/* adc/sbb directly. The __int128 borrow-extraction these replaced compiled to
+ * roughly 5,000 instructions per fp6_mul for the combination alone, more than
+ * the six wide multiplies it wraps. */
+#include <x86intrin.h>
+
+static inline void fpw_addm(fpw_t r, const fpw_t a, const fpw_t b)
+{
+    unsigned char c = 0, br = 0;
+    limb_t hi[6], cand[6];
+    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, a[i], b[i], (unsigned long long *)&r[i]);
+    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, a[i+6], b[i+6], (unsigned long long *)&hi[i]);
+    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, hi[i], FP_MODULUS[i], (unsigned long long *)&cand[i]);
+    limb_t keep = (limb_t)0 - (limb_t)(br & (c ^ 1));
+    for (int i = 0; i < 6; i++) r[i+6] = (hi[i] & keep) | (cand[i] & ~keep);
+}
+
+static inline void fpw_subm(fpw_t r, const fpw_t a, const fpw_t b)
+{
+    unsigned char br = 0, c = 0;
+    limb_t hi[6], cand[6];
+    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, a[i], b[i], (unsigned long long *)&r[i]);
+    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, a[i+6], b[i+6], (unsigned long long *)&hi[i]);
+    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, hi[i], FP_MODULUS[i], (unsigned long long *)&cand[i]);
+    limb_t take = (limb_t)0 - (limb_t)br;
+    for (int i = 0; i < 6; i++) r[i+6] = (cand[i] & take) | (hi[i] & ~take);
+}
+
+void elips_fp2_mulx2_6_x86_64(limb_t c0[12], limb_t c1[12],
+                              const limb_t a[2][6], const limb_t b[2][6],
+                              const limb_t p[6]);
+
+/* One assembly routine, not three calls plus a C combination: 83 ns against
+ * 128, and against 137 for the eager fp2_mul it replaces. */
+static inline void fp2_mulw(fpw_t c0, fpw_t c1, const fp2_t a, const fp2_t b)
+{
+    elips_fp2_mulx2_6_x86_64(c0, c1, (const limb_t (*)[6])a,
+                             (const limb_t (*)[6])b, FP_MODULUS);
+}
+
+void elips_fp6_comb_x2_6_x86_64(limb_t out[6][12], const limb_t prod[12][12],
+                                const limb_t p[6]);
+
+/* The rotated line multiply's combination, likewise in one routine. */
+void elips_fp12_line_comb_x2_6_x86_64(limb_t out[12][12],
+                                      const limb_t prod[26][12],
+                                      const limb_t p[6]);
+
+static void fp6_mul_lazy(fp6_t r, const fp6_t a, const fp6_t b)
+{
+    limb_t prod[12][12], out[6][12];
+    fp2_t s1, s2;
+
+    fp2_mulw(prod[0],  prod[1],  a[0], b[0]);            /* v0  */
+    fp2_mulw(prod[2],  prod[3],  a[1], b[1]);            /* v1  */
+    fp2_mulw(prod[4],  prod[5],  a[2], b[2]);            /* v2  */
+    fp2_add(s1, a[0], a[1]); fp2_add(s2, b[0], b[1]);
+    fp2_mulw(prod[6],  prod[7],  s1, s2);                /* w01 */
+    fp2_add(s1, a[0], a[2]); fp2_add(s2, b[0], b[2]);
+    fp2_mulw(prod[8],  prod[9],  s1, s2);                /* w02 */
+    fp2_add(s1, a[1], a[2]); fp2_add(s2, b[1], b[2]);
+    fp2_mulw(prod[10], prod[11], s1, s2);                /* w12 */
+
+    elips_fp6_comb_x2_6_x86_64(out, (const limb_t (*)[12])prod, FP_MODULUS);
+
+    elips_fp_redcw_6_x86_64(r[0][0], out[0], FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[0][1], out[1], FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[1][0], out[2], FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[1][1], out[3], FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[2][0], out[4], FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[2][1], out[5], FP_MODULUS, FP_MONT_N0);
+}
+
+/* Fp2 multiply with the two reductions deferred.
+ *
+ * The eager form above is three fp_mul, each fusing its own Montgomery
+ * reduction, plus four narrow adds. This is one wide kernel and two
+ * reductions: the same three products, but combined at 768 bits so only the
+ * two OUTPUT coefficients are reduced rather than all three products.
+ *
+ * Unlike fp6_mul_lazy this saves one reduction out of three rather than three
+ * out of six, so it is the marginal case of the rule #47 established. It is
+ * measured, not assumed; PAIRING-PERFORMANCE.md records the number.
+ *
+ * There is deliberately no fp2_sqr counterpart. fp2_sqr is
+ * (a0+a1)(a0-a1) + 2 a0 a1 u, which is TWO fp_mul, and fp2_mulw computes the
+ * general three-product Karatsuba. Routing a squaring through it would add a
+ * multiplication to save a reduction, which is the wrong trade in both terms.
+ * A wide squaring would need its own kernel. */
+static void fp2_mul_lazy(fp2_t r, const fp2_t a, const fp2_t b)
+{
+    limb_t c0[12], c1[12];
+    fp2_mulw(c0, c1, a, b);
+    elips_fp_redcw_6_x86_64(r[0], c0, FP_MODULUS, FP_MONT_N0);
+    elips_fp_redcw_6_x86_64(r[1], c1, FP_MODULUS, FP_MONT_N0);
+}
+
+#endif /* ELIPS_HAVE_LAZY_FP6 */
+
+/* The backend choice cached, not re-asked. fp_mul_backend() is a call into
+ * another translation unit and fp2_mul is the most-called routine in the
+ * library, so asking it per call is a measurable tax on the callers that do
+ * not benefit -- the pairing reaches fp2_mul through a tower that is already
+ * lazy. fp6_mul can afford the call because it is entered a sixth as often.
+ *
+ * -1 until first use rather than a constructor: constructors run in link
+ * order, and this one would have to run after fp.c's. The write is idempotent,
+ * so a race between threads writes the same value. */
+#ifdef ELIPS_HAVE_LAZY_FP6
+static int fp2_lazy_ok = -1;
+#endif
+
+void fp2_mul(fp2_t r, const fp2_t a, const fp2_t b)
+{
+#ifdef ELIPS_HAVE_LAZY_FP6
+    if (fp2_lazy_ok < 0)
+        fp2_lazy_ok = (fp_mul_backend() == ELIPS_FP_MUL_X86_64);
+    if (fp2_lazy_ok) { fp2_mul_lazy(r, a, b); return; }
+#endif
+    fp2_mul_eager(r, a, b);
+}
+
+static void fp6_mul_eager(fp6_t r, const fp6_t a, const fp6_t b)
 {
     fp2_t t0, t1, t2, s, t, e0, e1, e2;
     fp2_mul(t0, a[0], b[0]);
@@ -128,6 +280,14 @@ void fp6_mul(fp6_t r, const fp6_t a, const fp6_t b)
     fp2_sub(s, s, t0); fp2_sub(s, s, t2); fp2_add(e2, s, t1);
 
     fp2_copy(r[0], e0); fp2_copy(r[1], e1); fp2_copy(r[2], e2);
+}
+
+void fp6_mul(fp6_t r, const fp6_t a, const fp6_t b)
+{
+#ifdef ELIPS_HAVE_LAZY_FP6
+    if (fp_mul_backend() == ELIPS_FP_MUL_X86_64) { fp6_mul_lazy(r, a, b); return; }
+#endif
+    fp6_mul_eager(r, a, b);
 }
 
 void fp6_sqr(fp6_t r, const fp6_t a)
@@ -211,6 +371,171 @@ void fp12_mul(fp12_t r, const fp12_t a, const fp12_t b)
     fp6_mul_v(t, t1);
     fp6_add(r[0], t0, t);
     fp6_copy(r[1], s);
+}
+
+/* f *= w * (c0 + c3 w^3 + c5 w^5), the sparse line multiply of the Miller loop.
+ *
+ * THE EXTRA FACTOR OF w IS DELIBERATE, and nothing removes it: the miller loop
+ * returns its value times some power of w. That is free rather than a debt,
+ * because every power of w dies in the final exponentiation; the argument and
+ * the test for it are on the note in src/pairing/miller.c.
+ *
+ * It is there because it makes the multiply cheaper. Our storage puts w^0, w^2
+ * and w^4 in f0 and w^1, w^3, w^5 in f1, so a line at (0,3,5) splits 1+2 --
+ * L0 = (c0,0,0), L1 = (0,c3,c5) -- and Karatsuba over fp12 costs
+ * 3 + 6 + 6 = 15 fp2 multiplications. Scaling by w moves the line to (1,4,0),
+ * which splits 2+1:
+ *
+ *     L0 = (xi c5, 0, c3),   L1 = (c0, 0, 0)
+ *
+ * and the same Karatsuba costs 5 + 3 + 5 = 13. Two fewer fp2 multiplications
+ * per line, measured at -2.4% of the miller loop for the products alone, and
+ * it also drops the wide combination from 52 operations to 44.
+ *
+ *
+ * In storage terms the sparse element is L0 = (c0,0,0), L1 = (0,c3,c5), so
+ * Karatsuba over fp6 costs 3 + 6 + 6 = 15 fp2 multiplications against 18 for a
+ * dense fp12 multiply.
+ *
+ * An earlier attempt at the unrotated form -- Karatsuba on its six-product
+ * middle term, five products instead of six -- removed 207 fp_mul per miller
+ * loop and bought NOTHING, -0.1% on both paths, because those six products
+ * were independent and filled issue slots the Karatsuba chain then serialised.
+ * That is why this one was probed before it was written: two of the fifteen
+ * products were deleted from the shipped routine and the miller loop measured,
+ * 16 pairs at 100% agreement. See PAIRING-PERFORMANCE.md.
+ *
+ * The note that used to stand here said the legacy code reached two
+ * non-trivial coefficients by rescaling P so yP became 1, and that it was
+ * worth copying if the measurement asked. The measurement has since been made
+ * and the answer is no. Making the w^0 coefficient 1 means dividing each line
+ * by its own w^0 coefficient, which varies per line, so it is a per-line
+ * inversion -- that is the batch-normalised 8M2 kernel in
+ * tools/reference/normalized_miller_ref.py, whose 1I2 + 342M2 normalisation
+ * costs more than it saves on the single-pairing path. See
+ * PAIRING-PERFORMANCE.md. It pays only behind elips_pairing_prec.
+ *
+ * It takes the two fp6 halves separately rather than the fp12, and that is not
+ * a style choice: given an fp12_t parameter, GCC narrows what it believes f[1]
+ * to be the moment the body indexes into it, and then reports every later
+ * whole-fp6 access to f[1] as a 288-byte write into a 96-byte object. The
+ * object really is 288 bytes and the code was correct, but a false warning that
+ * cannot be distinguished from a true one is worth the signature change.
+ * Passing the halves gives GCC types it reasons about correctly, and costs
+ * nothing at runtime. */
+
+/* r = f * (A + B v^2), the two-nonzero Fp6 multiply, in five products.
+ *
+ *   r0 = a0A + xi(a1B)
+ *   r1 = a1A + xi(a2B)
+ *   r2 = a2A + a0B  =  (a0+a2)(A+B) - a0A - a2B
+ *
+ * so a0A, a1B, a1A, a2B and (a0+a2)(A+B) are enough, and all five are
+ * independent of one another. */
+static void fp6_mul_a0b(fp6_t r, const fp6_t f, const fp2_t A, const fp2_t B)
+{
+    fp2_t p1, p2, p3, p4, p5, sa, sb, x;
+    fp2_mul(p1, f[0], A);
+    fp2_mul(p2, f[1], B);
+    fp2_mul(p3, f[1], A);
+    fp2_mul(p4, f[2], B);
+    fp2_add(sa, f[0], f[2]); fp2_add(sb, A, B);
+    fp2_mul(p5, sa, sb);
+    fp2_sub(p5, p5, p1); fp2_sub(p5, p5, p4);
+    fp2_mul_xi(x, p2); fp2_add(r[0], p1, x);
+    fp2_mul_xi(x, p4); fp2_add(r[1], p3, x);
+    fp2_copy(r[2], p5);
+}
+
+#ifdef ELIPS_HAVE_LAZY_FP6
+/* Thirteen wide products, one combination, twelve reductions. Twelve is the
+ * floor for an fp12 output, so the only thing left to cut here was the product
+ * count, and the rotation is what cut it. */
+static void fp12_mul_sparse035w_lazy(fp6_t f0, fp6_t f1,
+                                     const fp2_t c0, const fp2_t c3,
+                                     const fp2_t c5)
+{
+    limb_t prod[26][12], out[12][12];
+    fp2_t A, B, C, E, sa, sb;
+    fp6_t d;
+
+    fp2_mul_xi(A, c5);                      /* L0 = (A, 0, B) */
+    fp2_copy(B, c3);
+    fp2_copy(C, c0);                        /* L1 = (C, 0, 0) */
+    fp2_add(E, A, C);
+
+    /* t0 = f0 * (A, 0, B) */
+    fp2_mulw(prod[0],  prod[1],  f0[0], A);
+    fp2_mulw(prod[2],  prod[3],  f0[1], B);
+    fp2_mulw(prod[4],  prod[5],  f0[1], A);
+    fp2_mulw(prod[6],  prod[7],  f0[2], B);
+    fp2_add(sa, f0[0], f0[2]); fp2_add(sb, A, B);
+    fp2_mulw(prod[8],  prod[9],  sa, sb);
+
+    /* s = (f0 + f1) * (E, 0, B) */
+    fp6_add(d, f0, f1);
+    fp2_mulw(prod[10], prod[11], d[0], E);
+    fp2_mulw(prod[12], prod[13], d[1], B);
+    fp2_mulw(prod[14], prod[15], d[1], E);
+    fp2_mulw(prod[16], prod[17], d[2], B);
+    fp2_add(sa, d[0], d[2]); fp2_add(sb, E, B);
+    fp2_mulw(prod[18], prod[19], sa, sb);
+
+    /* t1 = f1 * (C, 0, 0) */
+    fp2_mulw(prod[20], prod[21], f1[0], C);
+    fp2_mulw(prod[22], prod[23], f1[1], C);
+    fp2_mulw(prod[24], prod[25], f1[2], C);
+
+    elips_fp12_line_comb_x2_6_x86_64(out, (const limb_t (*)[12])prod,
+                                     FP_MODULUS);
+
+    for (int i = 0; i < 6; i++)
+        elips_fp_redcw_6_x86_64(f0[i >> 1][i & 1], out[i],
+                                FP_MODULUS, FP_MONT_N0);
+    for (int i = 0; i < 6; i++)
+        elips_fp_redcw_6_x86_64(f1[i >> 1][i & 1], out[6 + i],
+                                FP_MODULUS, FP_MONT_N0);
+}
+#endif /* ELIPS_HAVE_LAZY_FP6 */
+
+static void fp12_mul_sparse035w_eager(fp6_t f0, fp6_t f1,
+                                      const fp2_t c0, const fp2_t c3,
+                                      const fp2_t c5)
+{
+    fp2_t A, B, C, E;
+    fp6_t t0, t1, s, d, u;
+
+    fp2_mul_xi(A, c5);                      /* L0 = (A, 0, B) */
+    fp2_copy(B, c3);
+    fp2_copy(C, c0);                        /* L1 = (C, 0, 0) */
+
+    fp6_mul_a0b(t0, f0, A, B);              /* 5 */
+
+    fp2_mul(t1[0], f1[0], C);               /* 3 */
+    fp2_mul(t1[1], f1[1], C);
+    fp2_mul(t1[2], f1[2], C);
+
+    fp6_add(d, f0, f1);
+    fp2_add(E, A, C);
+    fp6_mul_a0b(s, d, E, B);                /* 5 */
+    fp6_sub(s, s, t0);
+    fp6_sub(s, s, t1);
+
+    fp6_mul_v(u, t1);
+    fp6_add(f0, t0, u);
+    fp6_copy(f1, s);
+}
+
+void fp12_mul_sparse035w(fp6_t f0, fp6_t f1,
+                         const fp2_t c0, const fp2_t c3, const fp2_t c5)
+{
+#ifdef ELIPS_HAVE_LAZY_FP6
+    if (fp_mul_backend() == ELIPS_FP_MUL_X86_64) {
+        fp12_mul_sparse035w_lazy(f0, f1, c0, c3, c5);
+        return;
+    }
+#endif
+    fp12_mul_sparse035w_eager(f0, f1, c0, c3, c5);
 }
 
 void fp12_sqr(fp12_t r, const fp12_t a)
@@ -699,14 +1024,52 @@ void fp2_mul_u(fp2_t r, const fp2_t a)
     fp_copy(r[1], t);
 }
 
+/* Fixed 4-bit window, and NOT constant time in e.
+ *
+ * It never was: the square-and-multiply this replaces branched on every
+ * exponent bit. Both call sites are fp2_sqrt, where e is (p-3)/4 or (p-1)/2,
+ * derived from the modulus and public. Indexing a table by a window of a
+ * public exponent leaks nothing the branch did not. Do not pass a secret
+ * exponent to this function; nothing in the library does.
+ *
+ * What changes is the count. These exponents are dense, so binary is the wrong
+ * shape for them, exactly as it was for the subgroup checks:
+ *
+ *     (p-3)/4        bits   popcount   non-zero 4-bit windows
+ *     BLS12-381       379        228                       92
+ *     BLS12-461       459        201                       98
+ *     BN-462          460        208                       79
+ *
+ * 228 multiplications become 92 plus 7 to build the table. The squarings are
+ * unchanged, and they are two thirds of the cost, so this is worth about a
+ * quarter of an exponentiation rather than half. */
 void fp2_exp(fp2_t r, const fp2_t a, const limb_t *e, int ebits)
 {
-    fp2_t acc;
-    fp2_set_one(acc);
-    for (int i = ebits - 1; i >= 0; i--) {
-        fp2_sqr(acc, acc);
-        if ((e[i / 64] >> (i % 64)) & 1) fp2_mul(acc, acc, a);
+    fp2_t tbl[16], acc;
+    int started = 0;
+
+    fp2_copy(tbl[1], a);
+    for (int i = 2; i < 16; i++) {
+        if (i & 1) fp2_mul(tbl[i], tbl[i - 1], a);
+        else       fp2_sqr(tbl[i], tbl[i / 2]);
     }
+
+    for (int pos = ((ebits + 3) / 4) * 4 - 4; pos >= 0; pos -= 4) {
+        unsigned w = 0;
+        for (int b = 0; b < 4; b++) {
+            int bit = pos + b;
+            if (bit < ebits) w |= (unsigned)((e[bit / 64] >> (bit % 64)) & 1) << b;
+        }
+        if (started) {
+            fp2_sqr(acc, acc); fp2_sqr(acc, acc);
+            fp2_sqr(acc, acc); fp2_sqr(acc, acc);
+            if (w) fp2_mul(acc, acc, tbl[w]);
+        } else if (w) {
+            fp2_copy(acc, tbl[w]);
+            started = 1;
+        }
+    }
+    if (!started) fp2_set_one(acc);
     fp2_copy(r, acc);
 }
 

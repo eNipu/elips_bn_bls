@@ -12,7 +12,7 @@
  * shape Phase 6 replaces with hand-written assembly.
  */
 #include "elips/fp.h"
-#include <gmp.h>
+#include "ct.h"
 #include <stdint.h>
 
 typedef unsigned __int128 dlimb_t;
@@ -66,7 +66,7 @@ static inline limb_t add_carry(limb_t *r, const limb_t *a, const limb_t *b)
     return carry;
 }
 
-void fp_add(fp_t r, const fp_t a, const fp_t b)
+void fp_add_portable(fp_t r, const fp_t a, const fp_t b)
 {
     fp_t t;
     limb_t carry  = add_carry(t, a, b);
@@ -78,13 +78,88 @@ void fp_add(fp_t r, const fp_t a, const fp_t b)
     fp_cselect(r, red, t, take);
 }
 
-void fp_sub(fp_t r, const fp_t a, const fp_t b)
+void fp_sub_portable(fp_t r, const fp_t a, const fp_t b)
 {
     fp_t t;
     limb_t borrow = sub_borrow(t, a, b);
     fp_t   fixed;
     add_carry(fixed, t, FP_MODULUS);
     fp_cselect(r, fixed, t, (limb_t)0 - borrow);
+}
+
+/* Modular add and subtract, x86-64 assembly where there is any.
+ *
+ * SEPARATE FROM THE fp_mul DISPATCH ABOVE, and the difference is the point.
+ * fp_mul needs mulx, adcx and adox, none of which is baseline, so it asks
+ * CPUID. These need only adc, sbb and cmov, which every x86-64 has. Gating
+ * them behind the same BMI2+ADX test would disable them on exactly the older
+ * machines that also lose the fast multiply.
+ *
+ * Why they were worth writing: the portable versions above make three passes
+ * over the limbs and build the carry chain out of comparisons, because C has
+ * no adc. That is 24.18 cycles for a 384-bit modular add against 70.21 for a
+ * whole Montgomery multiply, and a pairing spends more time adding than
+ * multiplying. Issue #36 has the profile, #37 the change. */
+#if defined(__x86_64__) && !defined(__ILP32__) && !defined(ELIPS_NO_ASM_BUILD)
+#include <stdlib.h>
+
+#define ELIPS_FP_ADDSUB_DECL(fn) \
+    void fn(limb_t *r, const limb_t *a, const limb_t *b, const limb_t *p)
+
+ELIPS_FP_ADDSUB_DECL(elips_fp_add_6_x86_64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_sub_6_x86_64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_add_8_x86_64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_sub_8_x86_64);
+
+#if FP_LIMBS == 6
+#  define ELIPS_FP_ADD_ASM_FN elips_fp_add_6_x86_64
+#  define ELIPS_FP_SUB_ASM_FN elips_fp_sub_6_x86_64
+#else
+#  define ELIPS_FP_ADD_ASM_FN elips_fp_add_8_x86_64
+#  define ELIPS_FP_SUB_ASM_FN elips_fp_sub_8_x86_64
+#endif
+
+static int fp_addsub_use_asm = 1;
+
+__attribute__((constructor)) static void fp_addsub_select_backend(void)
+{
+    /* ELIPS_NO_ASM turns off every assembly path, as it does for fp_mul, so
+     * CI can run a portable build end to end.
+     *
+     * ELIPS_NO_ASM_ADDSUB turns off only this pair, which is what makes the
+     * §6 gate measurable. That gate is per routine -- anything that does not
+     * reach 1.2x is deleted rather than carried -- and with only the blanket
+     * switch, a comparison would move fp_mul and these two at the same time
+     * and could not say which paid. */
+    if (getenv("ELIPS_NO_ASM") != NULL ||
+        getenv("ELIPS_NO_ASM_ADDSUB") != NULL) fp_addsub_use_asm = 0;
+}
+
+void fp_add(fp_t r, const fp_t a, const fp_t b)
+{
+    if (fp_addsub_use_asm) { ELIPS_FP_ADD_ASM_FN(r, a, b, FP_MODULUS); return; }
+    fp_add_portable(r, a, b);
+}
+
+void fp_sub(fp_t r, const fp_t a, const fp_t b)
+{
+    if (fp_addsub_use_asm) { ELIPS_FP_SUB_ASM_FN(r, a, b, FP_MODULUS); return; }
+    fp_sub_portable(r, a, b);
+}
+
+int fp_addsub_backend(void) { return fp_addsub_use_asm ? 1 : 0; }
+
+#else
+
+void fp_add(fp_t r, const fp_t a, const fp_t b) { fp_add_portable(r, a, b); }
+void fp_sub(fp_t r, const fp_t a, const fp_t b) { fp_sub_portable(r, a, b); }
+int  fp_addsub_backend(void) { return 0; }
+
+#endif
+
+const char *fp_addsub_backend_name(void)
+{
+    return fp_addsub_backend() ? "x86-64 adc/sbb/cmov" : "portable C";
 }
 
 void fp_neg(fp_t r, const fp_t a)
@@ -95,8 +170,13 @@ void fp_neg(fp_t r, const fp_t a)
     fp_sub(r, z, a);
 }
 
-/* Montgomery product: r = a*b*R^-1 mod p. */
-void fp_mul(fp_t r, const fp_t a, const fp_t b)
+/* Montgomery product: r = a*b*R^-1 mod p.
+ *
+ * The portable one. It is not a fallback in the sense of being second best
+ * and untested: it is the definition of what fp_mul means, every assembly
+ * backend is checked against it, and test/fp_difftest.c runs both through
+ * GMP on every build. */
+void fp_mul_portable(fp_t r, const fp_t a, const fp_t b)
 {
     limb_t t[FP_LIMBS + 2];
     memset(t, 0, sizeof t);
@@ -134,11 +214,169 @@ void fp_mul(fp_t r, const fp_t a, const fp_t b)
     fp_cselect(r, red, (const limb_t *)t, take);
 }
 
+/* ------------------------------------------------- backend selection ----
+ *
+ * fp_mul is half the time in a BLS12-381 pairing and two thirds of one on
+ * BN-462, measured by running a pairing with fp_mul doing its work twice and
+ * subtracting. That is what justifies assembly here and nowhere else yet.
+ *
+ * What the assembly has that C does not is two carry chains. adcx carries
+ * through the carry flag and adox through the overflow flag, so the low and
+ * high halves of the partial products accumulate at the same time. A C
+ * compiler has no way to say that. Fixing the width and unrolling by hand, the
+ * best plain C managed, was 1.19x; the assembly is 1.9x to 2.1x. AArch64 has
+ * no second carry chain, so it wins differently: mul and umulh leave the flags
+ * alone, so the multiplies for the next limbs issue inside the carry chain
+ * that consumes the previous ones.
+ *
+ * The choice is made once, from CPUID, and stored. It depends on the machine
+ * and never on an operand, so the branch it costs is outside the constant-time
+ * argument. Setting ELIPS_NO_ASM in the environment forces the portable path,
+ * which is how CI runs the entire suite both ways.
+ */
+#if FP_LIMBS == 6 || FP_LIMBS == 8
+#  if defined(__x86_64__) && !defined(__ILP32__)
+#    define ELIPS_FP_MUL_ASM   ELIPS_FP_MUL_X86_64
+#  elif defined(__aarch64__) || defined(__arm64__)
+#    define ELIPS_FP_MUL_ASM   ELIPS_FP_MUL_AARCH64
+#  endif
+#endif
+
+#if defined(ELIPS_FP_MUL_ASM)
+#include <stdlib.h>
+
+/* The assembly keeps FP_LIMBS+1 words and never propagates a carry past the
+ * top one. That holds exactly when the modulus is sparse. All three curves
+ * are, with room to spare, but a future curve might not be. */
+_Static_assert(FP_BITS < 64 * FP_LIMBS - 1,
+               "the fp_mul assembly needs a sparse modulus, p < 2^(64n-1)");
+
+#define ELIPS_FP_MUL_DECL(fn) \
+    void fn(limb_t *r, const limb_t *a, const limb_t *b, \
+            const limb_t *p, limb_t n0)
+
+#if ELIPS_FP_MUL_ASM == ELIPS_FP_MUL_X86_64
+#include <cpuid.h>
+ELIPS_FP_MUL_DECL(elips_fp_mul_6_x86_64);
+ELIPS_FP_MUL_DECL(elips_fp_mul_8_x86_64);
+#  if FP_LIMBS == 6
+#    define ELIPS_FP_MUL_ASM_FN elips_fp_mul_6_x86_64
+#  else
+#    define ELIPS_FP_MUL_ASM_FN elips_fp_mul_8_x86_64
+#  endif
+
+/* mulx needs BMI2 and adcx/adox need ADX, and neither is baseline, so the
+ * backend has to be chosen from CPUID. */
+static int asm_available(void)
+{
+    unsigned int eax, ebx, ecx, edx;
+    if (__get_cpuid_max(0, NULL) < 7) return 0;
+    if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) return 0;
+    /* Leaf 7 subleaf 0: EBX bit 8 is BMI2, bit 19 is ADX. Both are needed;
+     * a machine with one and not the other would fault on the other. */
+    return (ebx & (1u << 8)) && (ebx & (1u << 19));
+}
+#else
+ELIPS_FP_MUL_DECL(elips_fp_mul_6_aarch64);
+ELIPS_FP_MUL_DECL(elips_fp_mul_8_aarch64);
+#  if FP_LIMBS == 6
+#    define ELIPS_FP_MUL_ASM_FN elips_fp_mul_6_aarch64
+#  else
+#    define ELIPS_FP_MUL_ASM_FN elips_fp_mul_8_aarch64
+#  endif
+
+/* mul, umulh, adcs and csel are all baseline ARMv8-A. Nothing to detect. */
+static int asm_available(void) { return 1; }
+#endif
+
+static int fp_mul_use_asm;
+
+__attribute__((constructor)) static void fp_mul_select_backend(void)
+{
+    if (getenv("ELIPS_NO_ASM") != NULL) return;
+    fp_mul_use_asm = asm_available();
+}
+
+void fp_mul(fp_t r, const fp_t a, const fp_t b)
+{
+    if (fp_mul_use_asm) {
+        ELIPS_FP_MUL_ASM_FN(r, a, b, FP_MODULUS, FP_MONT_N0);
+        return;
+    }
+    fp_mul_portable(r, a, b);
+}
+
+int fp_mul_backend(void)
+{
+    return fp_mul_use_asm ? ELIPS_FP_MUL_ASM : ELIPS_FP_MUL_PORTABLE;
+}
+
+#else /* no assembly for this target */
+
+void fp_mul(fp_t r, const fp_t a, const fp_t b) { fp_mul_portable(r, a, b); }
+
+int fp_mul_backend(void) { return ELIPS_FP_MUL_PORTABLE; }
+
+#endif
+
+const char *fp_mul_backend_name(void)
+{
+    switch (fp_mul_backend()) {
+    case ELIPS_FP_MUL_X86_64:  return "x86-64 mulx/adcx/adox";
+    case ELIPS_FP_MUL_AARCH64: return "aarch64 mul/umulh";
+    default:                   return "portable C";
+    }
+}
+
 void fp_sqr(fp_t r, const fp_t a)
 {
-    /* A dedicated squaring saves roughly a third of the partial products.
-     * Deferred: Phase 6 writes it in assembly, and doing it twice is waste.
-     * ponytail: reuse fp_mul until a measurement says squaring is the ceiling. */
+    /* A dedicated squaring saves roughly a third of the partial products, and
+     * an earlier note here deferred one to the Phase 6 assembly. Phase 6
+     * measured what it would be worth and did not write it. Issue #53
+     * re-measured it after the curve layer went Jacobian and still did not,
+     * for a different reason. Both are worth keeping straight.
+     *
+     * THE OLD REASON WAS THE CALL MIX, and it has changed. It was 4.7% of the
+     * fp_mul calls in a BLS12-381 pairing, because the Fp2, Fp6 and Fp12
+     * layers carry their own squaring formulas and never reach this path with
+     * equal operands. Counted again after #51 moved G1 to Jacobian, where five
+     * of the seven multiplies in a doubling are squarings:
+     *
+     *      ep_in_subgroup   63.7%      pairing           7.7%
+     *      ep_mul           53.5%      ep2_in_subgroup   0.0%
+     *      ep_mul_glv       45.0%
+     *
+     * So the mix is no longer the objection for G1. It still is for the
+     * pairing, and ep2 never arrives here at all: fp2_sqr has its own formula
+     * and calls fp_mul directly.
+     *
+     * THE NEW REASON IS THAT CIOS CANNOT FUSE A SQUARING. Each CIOS round
+     * consumes one limb of b and multiply-accumulates a whole a by it. With
+     * b == a the product a[i]*a[j] is needed in round i and again in round j,
+     * and between them T has been shifted and reduced, so the two land at
+     * different scales and neither can serve the other. The triangle needs the
+     * whole product formed first, which forces the separated form: a raw
+     * square, then a standalone reduction. blst's sqr_mont_384 is separated
+     * for this reason.
+     *
+     * And separating costs. Measured both ways. The kernel probe puts
+     * mulw + redcw at 98% to 119% of the fused multiply over four runs, mean
+     * 109%. Wiring fp_sqr to mulw(a,a) + redcw -- the separated route with no
+     * triangle saving at all -- cost +4.7% on ep_mul at 100% agreement, and
+     * ep_mul is 53.5% squarings, so 8.8% per squaring. Two independent routes
+     * to the same number.
+     *
+     * A real dedicated squaring is that 8.8% against a triangle that saves 15
+     * of 36 partial products. The product half is ~46% of a fused multiply, so
+     * the ceiling is 19% and the realistic figure, after the doubling pass,
+     * is 14% to 16%. Net 5% to 7% per squaring, which is 3% to 4.5% on
+     * ep_in_subgroup and under 1% on a pairing.
+     *
+     * That is worth having and it is not worth having FIRST, for a
+     * hand-written kernel on the routine everything else is built on. The
+     * numbers are in issue #53 so the next person does not have to re-derive
+     * them. Do not reach for mulw(a,a) + redcw as a shortcut: that is the
+     * probe above, and it is a measured regression. */
     fp_mul(r, a, a);
 }
 
@@ -245,7 +483,7 @@ int fp_eq(const fp_t a, const fp_t b)
  *
  * The whole algorithm was modelled at limb level in Python and checked against
  * exact inverses before any of this was written. test/edge_test.c checks it
- * against fp_inv_sec, the implementation it replaced, which is kept. */
+ * against GMP in test/edge_test.c, where GMP is still a dependency. */
 
 #define INV_K       62
 #define INV_ITERS   (3 * FP_BITS)
@@ -384,33 +622,20 @@ static void redc_lin(fp_t out, int64_t u, const fp_t d, int64_t v, const fp_t e)
             borrow = b1 | (s0 < borrow);
         }
         tmp[FP_LIMBS] = acc[FP_LIMBS] - borrow;
-        limb_t keep = (limb_t)0 - (limb_t)((tmp[FP_LIMBS] >> 63) == 0);
+        /* ct_mask, and this one is issue #32. Without it clang proves keep is
+         * 0 or ~0, reads the select below as "take tmp or take acc", and emits
+         * `sub` then `js` -- a branch on the borrow out of a subtraction of the
+         * secret. Four of them, one per unrolled k. gcc emits cmov and does
+         * not, which is why this only ever showed under clang.
+         *
+         * Same defect as #30, different instructions, and that is exactly why
+         * the scan built for #30 did not see it. tools/verify/ct_branch_scan.py
+         * now looks for this shape too. */
+        limb_t keep = ct_mask((limb_t)0 - (limb_t)((tmp[FP_LIMBS] >> 63) == 0));
         for (int i = 0; i <= FP_LIMBS; i++)
             acc[i] = (tmp[i] & keep) | (acc[i] & ~keep);
     }
     for (int i = 0; i < FP_LIMBS; i++) out[i] = acc[i];
-}
-
-/* The previous implementation, kept as the reference the new one is checked
- * against, and as the fallback if this ever has to be backed out. */
-void fp_inv_sec(fp_t r, const fp_t a)
-{
-    mp_limb_t scratch[64];                            /* itch is 4n; 64 covers n<=16 */
-    fp_t t, out, zero;
-
-    fp_copy(t, a);                                    /* mpn_sec_invert clobbers its input */
-    (void)mpn_sec_invert(out, t, FP_MODULUS, FP_LIMBS,
-                         2 * FP_LIMBS * GMP_NUMB_BITS, scratch);
-    fp_mul(out, out, FP_R2);
-    fp_mul(out, out, FP_R2);
-
-    /* Zero has no inverse, and fp_inv(0) is defined to be 0. The obvious way to
-     * write that is an early return, which is a branch on the operand: the one
-     * thing this routine is not allowed to do. mpn_sec_invert runs on zero
-     * without complaint -- it just reports failure and leaves a meaningless
-     * result -- so run it unconditionally and select. */
-    fp_set_zero(zero);
-    fp_cselect(r, zero, out, (limb_t)0 - (limb_t)fp_is_zero(a));
 }
 
 void fp_inv(fp_t r, const fp_t a)
@@ -452,26 +677,105 @@ void fp_inv(fp_t r, const fp_t a)
     fp_mul(out, d, FP_INV_FIX);
 
     /* Zero has no inverse and fp_inv(0) is defined to be 0, selected rather
-     * than branched for the same reason as in fp_inv_sec. */
+     * than branched for the same reason fp_mul has no early return. */
     fp_set_zero(zero);
     fp_cselect(r, zero, out, (limb_t)0 - (limb_t)fp_is_zero(a));
 }
 
 /* Variable-time inversion, for values that are already public: a point being
- * deserialised, a verification-only path, or a benchmark. Roughly 19x faster
- * than fp_inv. Never call this on a secret. */
+ * deserialised, a verification-only path, or a benchmark. Never call this on a
+ * secret.
+ *
+ * Binary extended Euclid, after Knuth 4.5.2 exercise 39. It branches on the
+ * operand at every step and that is the POINT: test/dudect_test.c uses this as
+ * its negative control, the routine that proves the timing harness can detect
+ * a leak at all. A "faster, constant-time" rewrite here would silently turn
+ * that control into one that always passes, which is worse than having none.
+ *
+ * It replaced a call to GMP's mpz_invert when GMP became a test-only
+ * dependency. test/edge_test.c checks it against GMP, where GMP still lives.
+ */
+
+/* x <- x/2 mod p, for x < p. p is odd, so an odd x is made even by adding p
+ * first; that sum can exceed FP_LIMBS limbs, hence the carry. */
+static void half_mod_p(fp_t x)
+{
+    limb_t carry = 0;
+    if (x[0] & 1) {
+        for (int i = 0; i < NLIMB; i++) {
+            limb_t s  = x[i] + FP_MODULUS[i];
+            limb_t c1 = (s < x[i]);
+            limb_t s2 = s + carry;
+            limb_t c2 = (s2 < s);
+            x[i] = s2;
+            carry = c1 | c2;
+        }
+    }
+    for (int i = 0; i < NLIMB - 1; i++)
+        x[i] = (x[i] >> 1) | (x[i + 1] << 63);
+    x[NLIMB - 1] = (x[NLIMB - 1] >> 1) | (carry << 63);
+}
+
+static int is_one(const limb_t *x)
+{
+    if (x[0] != 1) return 0;
+    for (int i = 1; i < NLIMB; i++) if (x[i]) return 0;
+    return 1;
+}
+
+/* a >= b, as plain integers. */
+static int geq(const limb_t *a, const limb_t *b)
+{
+    for (int i = NLIMB - 1; i >= 0; i--) {
+        if (a[i] != b[i]) return a[i] > b[i];
+    }
+    return 1;
+}
+
+/* a <- a - b, as plain integers, where a >= b. */
+static void sub_plain(limb_t *a, const limb_t *b)
+{
+    limb_t borrow = 0;
+    for (int i = 0; i < NLIMB; i++) {
+        limb_t ai = a[i], bi = b[i];
+        limb_t d  = ai - bi;
+        limb_t b1 = (ai < bi);
+        limb_t d2 = d - borrow;
+        limb_t b2 = (d < borrow);
+        a[i] = d2;
+        borrow = b1 | b2;
+    }
+}
+
 void fp_inv_vartime(fp_t r, const fp_t a)
 {
     if (fp_is_zero(a)) { fp_set_zero(r); return; }
 
-    mpz_t A, P, R;
-    mpz_inits(A, P, R, NULL);
-    mpz_import(A, FP_LIMBS, -1, sizeof(limb_t), 0, 0, a);
-    mpz_import(P, FP_LIMBS, -1, sizeof(limb_t), 0, 0, FP_MODULUS);
-    mpz_invert(R, A, P);
-    fp_set_zero(r);
-    mpz_export(r, NULL, -1, sizeof(limb_t), 0, 0, R);
-    mpz_clears(A, P, R, NULL);
+    fp_t u, v, x1, x2;
+    fp_copy(u, a);
+    memcpy(v, FP_MODULUS, sizeof(fp_t));
+    fp_set_zero(x1); x1[0] = 1;
+    fp_set_zero(x2);
+
+    while (!is_one(u) && !is_one(v)) {
+        while ((u[0] & 1) == 0) {
+            for (int i = 0; i < NLIMB - 1; i++) u[i] = (u[i] >> 1) | (u[i + 1] << 63);
+            u[NLIMB - 1] >>= 1;
+            half_mod_p(x1);
+        }
+        while ((v[0] & 1) == 0) {
+            for (int i = 0; i < NLIMB - 1; i++) v[i] = (v[i] >> 1) | (v[i + 1] << 63);
+            v[NLIMB - 1] >>= 1;
+            half_mod_p(x2);
+        }
+        if (geq(u, v)) { sub_plain(u, v); fp_sub(x1, x1, x2); }
+        else           { sub_plain(v, u); fp_sub(x2, x2, x1); }
+    }
+
+    /* The inverse here is of a read as a plain integer, so it is
+     * (A*R)^-1 = A^-1 * R^-1. The Montgomery form wanted is A^-1 * R, so two
+     * multiplications by R^2 supply the missing R^2. */
+    fp_copy(r, is_one(u) ? x1 : x2);
     fp_mul(r, r, FP_R2);
     fp_mul(r, r, FP_R2);
 }

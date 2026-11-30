@@ -19,7 +19,7 @@ cmake_minimum_required(VERSION 3.16)
 project(elips
   VERSION 1.0.1
   DESCRIPTION "Efficient Library for Pairing-based Systems (BN, BLS12)"
-  LANGUAGES C)
+  LANGUAGES C ASM)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -70,7 +70,23 @@ foreach(_t ASAN UBSAN MSAN)
 endforeach()
 mark_as_advanced(CMAKE_C_FLAGS_ASAN CMAKE_C_FLAGS_UBSAN CMAKE_C_FLAGS_MSAN)
 
-find_package(GMP REQUIRED)
+# GMP is a TEST dependency, not a library one.
+#
+# The shipped library has no runtime dependencies at all: nothing under src/
+# includes gmp.h. GMP stays because the test suite uses it as an INDEPENDENT
+# ORACLE -- fp_difftest compares the whole Montgomery layer against mpz,
+# wide_test compares the wide reduction against mpn_sec_div_r, and edge_test
+# checks both inversions against mpz_invert. Agreement with a separate
+# implementation is evidence; agreement with ourselves is not.
+#
+# That is also why it is only REQUIRED when the tests are being built. A
+# consumer of the installed library needs no GMP, which is what makes a
+# WebAssembly build, a Python wheel and an npm package possible.
+if(ELIPS_BUILD_TESTS)
+  find_package(GMP REQUIRED)
+else()
+  find_package(GMP QUIET)
+endif()
 
 # ------------------------------------------------------------------- library
 # One library, built once per curve (issue #17 retired the second one).
@@ -83,11 +99,37 @@ set(ELIPS_ARITH_SOURCES
   src/arith/fpx.c
   src/arith/ec.c
   src/arith/serialize.c
+  src/arith/wide.c
   src/pairing/miller.c
   src/hash/sha256.c
   src/hash/hash_to_curve.c
   src/util/random.c
   src/util/sysrand.c)
+
+# Assembly. The .S files are guarded internally by #if on the target
+# architecture, so listing one on a machine it does not target compiles to an
+# empty object rather than a build failure, and CMake needs no host test. The
+# C in src/arith/fp.c decides at runtime whether to call in, and the portable
+# implementation is compiled and tested either way.
+#
+# Whether this earns its place was measured before it was written. See the
+# backend-selection comment in src/arith/fp.c, and issue #7.
+#
+# The fp_mul/fp_addsub/fp_lazy files are width-generic (6- and 8-limb field
+# variants), so KSS16 -- also a 6-limb, sparse-modulus field -- gets them too.
+# The fp2/fp6/fp12 comb files are BLS/BN pairing arithmetic over the Fp12
+# tower that KSS16 does not have.
+set(ELIPS_ASM_FP_SOURCES
+  src/arith/fp_mul_x86_64.S
+  src/arith/fp_addsub_x86_64.S
+  src/arith/fp_lazy_x86_64.S
+  src/arith/fp_mul_aarch64.S)
+set(ELIPS_ASM_PAIRING_SOURCES
+  src/arith/fp2_mulx2_x86_64.S
+  src/arith/fp6_comb_x2_x86_64.S
+  src/arith/fp12_line_comb_x2_x86_64.S)
+list(APPEND ELIPS_ARITH_SOURCES
+  ${ELIPS_ASM_FP_SOURCES} ${ELIPS_ASM_PAIRING_SOURCES})
 
 # KSS16 has no Fp2 twist / GLV / hash-to-curve layer: its G2 lives directly in
 # E(Fp16), so the library for that curve swaps fpx/miller/hash out for the
@@ -96,10 +138,12 @@ set(ELIPS_ARITH_SOURCES_KSS16
   src/arith/fp.c
   src/arith/fp16.c
   src/arith/fp16_sqrt.c
+  src/arith/wide.c
   src/arith/ec.c
   src/pairing/kss16_pairing.c
   src/util/random.c
-  src/util/sysrand.c)
+  src/util/sysrand.c
+  ${ELIPS_ASM_FP_SOURCES})
 
 foreach(_cv IN LISTS ELIPS_CURVES)
   if(_cv STREQUAL "KSS16")
@@ -113,7 +157,6 @@ foreach(_cv IN LISTS ELIPS_CURVES)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:include>)
   target_compile_definitions(elips_arith_${_cv} PUBLIC ELIPS_CURVE_${_cv})
-  target_link_libraries(elips_arith_${_cv} PUBLIC GMP::GMP)
   target_compile_options(elips_arith_${_cv} PRIVATE -Wall -Wextra)
   if(ELIPS_WERROR)
     target_compile_options(elips_arith_${_cv} PRIVATE -Werror)
@@ -123,6 +166,29 @@ foreach(_cv IN LISTS ELIPS_CURVES)
     VERSION   ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR})
 endforeach()
+
+# ------------------------------------------------------------- BLS layer
+# A separate target, deliberately.
+#
+# MODERNIZATION_PLAN.md sections 8 and 10.8 keep protocol code out of the core
+# library, on the reasoning that signing, aggregation and a ciphersuite
+# registry are not curve concerns. That reasoning stands. Section 10.8 also
+# says such a layer "can be built on top without touching this library", and
+# this is that: elips_bls links elips_arith and includes only its PUBLIC
+# headers. Deleting this target would leave the core exactly as it is.
+#
+# BLS12-381 only. The other two curves have no registered ciphersuite, so an
+# "IETF BLS signature on BN-462" would interoperate with nothing and would be a
+# claim the layer cannot make. See issue #25.
+add_library(elips_bls STATIC src/bls/bls.c src/bls/hkdf.c)
+target_link_libraries(elips_bls PUBLIC elips_arith_BLS12_381)
+target_include_directories(elips_bls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/bls)
+target_compile_options(elips_bls PRIVATE -Wall -Wextra)
+if(ELIPS_WERROR)
+  target_compile_options(elips_bls PRIVATE -Werror)
+endif()
+set_target_properties(elips_bls PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(ELiPS::bls ALIAS elips_bls)
 
 # The selected curve, under a stable name. This is what gets installed, so a
 # downstream project writes target_link_libraries(app PRIVATE ELiPS::arith)
@@ -171,6 +237,30 @@ if(ELIPS_BUILD_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(pairing.KSS16 PROPERTIES TIMEOUT 900)
   endif()
+
+  # The wide reduction that replaced GMP's mpn_sec_div_r, against GMP. This is
+  # the test that makes GMP's remaining presence worth its place: a
+  # constant-time reduction checked only against itself is not checked.
+  foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()  # wide.c is the BLS/BN Montgomery path; KSS16 reuses fp.c's
+    endif()
+    add_executable(wide_test_${_cv} test/wide_test.c)
+    target_link_libraries(wide_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
+    elips_test_warnings(wide_test_${_cv})
+    add_test(NAME wide.${_cv} COMMAND wide_test_${_cv} 4000)
+    set_tests_properties(wide.${_cv} PROPERTIES TIMEOUT 900)
+  endforeach()
+
+  # The BLS layer without Python. crosscheck_bls_pyecc.py is the stronger
+  # test, and it needs py_ecc installed; a suite that cannot run without a pip
+  # package is a suite that stops being run.
+  add_executable(bls_test test/bls_test.c)
+  target_link_libraries(bls_test PRIVATE elips_bls)
+  target_include_directories(bls_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/bls)
+  elips_test_warnings(bls_test)
+  add_test(NAME bls.vectors COMMAND bls_test)
+  set_tests_properties(bls.vectors PROPERTIES TIMEOUT 900)
 
   # The Phase 0 field and curve vectors, from the independent Python oracle.
   # Vector file and compiled curve must match; the runner enforces it.
@@ -263,6 +353,15 @@ if(ELIPS_BUILD_TESTS)
     elips_test_warnings(edge_test_${_cv})
     add_test(NAME edge.${_cv} COMMAND edge_test_${_cv})
     set_tests_properties(edge.${_cv} PROPERTIES TIMEOUT 900)
+
+    # The projective group law against affine arithmetic. This
+    # guards a security property, not a performance one: ep2_dbl and ep2_add drive
+    # ep2_in_subgroup, which validates attacker-chosen points.
+    add_executable(ec_group_test_${_cv} test/ec_group_test.c)
+    target_link_libraries(ec_group_test_${_cv} PRIVATE elips_arith_${_cv})
+    elips_test_warnings(ec_group_test_${_cv})
+    add_test(NAME ec_group.${_cv} COMMAND ec_group_test_${_cv} 4000)
+    set_tests_properties(ec_group.${_cv} PROPERTIES TIMEOUT 900)
   endforeach()
 
   # Timing-leakage tests. Statistical, so they are noisy by nature and their
@@ -272,7 +371,8 @@ if(ELIPS_BUILD_TESTS)
   # different widths, and three copies of a slow statistical test is not three
   # times the information.
   add_executable(dudect_test test/dudect_test.c)
-  target_link_libraries(dudect_test PRIVATE elips_arith_BLS12_381 GMP::GMP m)
+  target_link_libraries(dudect_test PRIVATE elips_arith_BLS12_381 elips_bls GMP::GMP m)
+  target_compile_definitions(dudect_test PRIVATE ELIPS_DUDECT_HAS_BLS)
   elips_test_warnings(dudect_test)
 
   # BN-462 as well, and the reason is a real exception to the paragraph above.
@@ -307,8 +407,8 @@ if(ELIPS_BUILD_TESTS)
     #                    small one. It is also what keeps the decision threshold
     #                    honest: raise the threshold past a one-multiply leak and
     #                    this test starts failing.
-    foreach(_t fp_mul fp_add fp_cselect fp_inv ep_mul ep2_mul ep2_mul_glv
-               ep_mul_glv fp12_exp_gt hash_to_g1 hash_to_g2
+    foreach(_t fp_mul fp_add fp_sub fp_cselect fp_inv mod_wide ep_mul ep2_mul ep2_mul_glv
+               ep_mul_glv fp12_exp_gt hash_to_g1 hash_to_g2 bls_sign
                sensitivity control_vartime)
       add_test(NAME dudect.${_t} COMMAND dudect_test ${_t})
       set_tests_properties(dudect.${_t} PROPERTIES TIMEOUT 900)
@@ -376,6 +476,13 @@ if(ELIPS_BUILD_TESTS)
   # this one. BLS12-381 only, because py_ecc implements nothing else.
   add_executable(dump_pairing tools/verify/dump_pairing.c)
   target_link_libraries(dump_pairing PRIVATE elips_arith_BLS12_381 GMP::GMP)
+
+  # The driver tools/verify/crosscheck_bls_pyecc.py uses to reach the C
+  # implementation. Hex in, hex out, so the comparison stays in Python against
+  # py_ecc rather than against a second C routine of ours.
+  add_executable(bls_cli tools/verify/bls_cli.c)
+  target_link_libraries(bls_cli PRIVATE elips_bls)
+  elips_test_warnings(bls_cli)
   elips_test_warnings(dump_pairing)
 
   # Benchmarks (issue #15).
@@ -388,12 +495,39 @@ if(ELIPS_BUILD_TESTS)
   #   cmake --build build --target bench_BLS12_381
   #   ./build/bench_BLS12_381 --reps 15
   #   ./build/bench_BLS12_381 --json > before.json
+  # The AVX-512 IFMA probe (issue #40, step 2 of #36). Not a backend and not
+  # linked into anything: it measures why an IFMA multiply loses to the scalar
+  # one, so step 3 starts from a number. Built only where the compiler knows
+  # the instructions; it checks CPUID before using them.
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "-mavx512f -mavx512vl -mavx512ifma")
+  check_c_source_compiles("
+    #include <immintrin.h>
+    int main(void){ __m512i z=_mm512_setzero_si512();
+      z=_mm512_madd52lo_epu64(z,z,z); return _mm_cvtsi128_si64(_mm512_castsi512_si128(z))==0; }"
+    ELIPS_HAVE_IFMA_INTRINSICS)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(ELIPS_HAVE_IFMA_INTRINSICS)
+    add_executable(ifma_probe bench/ifma_probe.c bench/ifma_kernels.c)
+    target_include_directories(ifma_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bench)
+    target_compile_options(ifma_probe PRIVATE -mavx512f -mavx512vl -mavx512ifma)
+    elips_test_warnings(ifma_probe)
+  endif()
+
   foreach(_cv IN LISTS ELIPS_CURVES)
     if(_cv STREQUAL "KSS16")
       continue()  # bench.c uses the Fp2/GLV API KSS16 does not have
     endif()
     add_executable(bench_${_cv} bench/bench.c)
     target_link_libraries(bench_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
+    # The signature layer is BLS12-381 only, so only that benchmark carries
+    # the bls_sign and bls_verify rows. They are the two numbers the README
+    # quotes, so they are measured by the same interleaved harness as the
+    # primitives rather than by hand on the side.
+    if(_cv STREQUAL "BLS12_381")
+      target_link_libraries(bench_${_cv} PRIVATE elips_bls)
+      target_compile_definitions(bench_${_cv} PRIVATE ELIPS_BENCH_HAS_BLS)
+    endif()
     elips_test_warnings(bench_${_cv})
   endforeach()
 
@@ -461,9 +595,7 @@ write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/ELiPSConfigVersion.cmake"
   VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ELiPSConfig.cmake"
-"include(CMakeFindDependencyMacro)
-list(APPEND CMAKE_MODULE_PATH \"\${CMAKE_CURRENT_LIST_DIR}\")
-find_dependency(GMP)
+"# ELiPS has no runtime dependencies. GMP is used by its test suite only.
 include(\"\${CMAKE_CURRENT_LIST_DIR}/ELiPSTargets.cmake\")
 
 # The library is built per curve, so its exported name carries one.
@@ -483,7 +615,6 @@ endif()
 install(FILES
   "${CMAKE_CURRENT_BINARY_DIR}/ELiPSConfig.cmake"
   "${CMAKE_CURRENT_BINARY_DIR}/ELiPSConfigVersion.cmake"
-  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindGMP.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ELiPS)
 
 message(STATUS "ELiPS ${PROJECT_VERSION}  build=${CMAKE_BUILD_TYPE}  GMP=${GMP_VERSION}")

@@ -2473,7 +2473,153 @@ the output did not move.
 
 ---
 
-## An unresolved dudect reading on the macOS runner (BN only)
+## The GLV timing leak: found, fixed, and guarded (issue #30, CLOSED)
+
+**RESOLVED. It was a real data-dependent branch, not a microarchitectural
+artefact and not a platform effect.**
+
+`glv_divrem` chooses between two values with a masked select:
+
+    mask = 0 - (1 - borrow);                  /* 0 or ~0 */
+    rem[j] = (t[j] & mask) | (rem[j] & ~mask);
+
+clang proves `mask` is one of two values, decides the expression means "one or
+the other", and emits:
+
+    sub    %rax,%r15
+    setb   %sil            ; the borrow, derived from the secret scalar
+    test   $0x1,%sil
+    je     ...             ; a branch on it
+
+gcc emits `cmov` and does not. Three routines went through that divider and all
+three leaked: `ep_mul_glv`, `ep2_mul_glv`, `fp12_exp_gt`.
+
+Laundering the mask through `ct_mask` (`src/arith/ct.h`) fixes it. Measured,
+clang, six runs each:
+
+    ep_mul_glv    5.2 - 84.4  (escalating to 175)  ->  0.92 - 1.73
+    ep2_mul_glv   6.82                             ->  1.23 - 3.06
+    fp12_exp_gt   9.06                             ->  0.57 - 2.34
+
+Costs nothing: A/B alternated over five rounds, nothing regressed.
+
+### How it was narrowed, including the wrong turns
+
+Three hypotheses were tested and refuted before the right one, and each
+refutation is worth as much as the answer:
+
+1. **"It is the same masked-select bug as `wide.c`."** A search for that bug's
+   instructions (`neg` then a jump) in `ec.c`, `fpx.c` and `fp.c` found
+   nothing, and the hypothesis was dropped. It was the right hypothesis and the
+   wrong search: the same defect wears different instructions depending on how
+   the condition was computed, and this one was `setb` then `test $1` then
+   `je`. **A negative result from a pattern search is evidence about the
+   pattern, not about the bug.**
+
+2. **"The fixed class is not representative."** `fixed_scalar` clears
+   everything above bit `ORDER_BITS-1`, so class 0 was always below 2^254 while
+   class 1 was uniform in [0, r). A real flaw, and not this one: making the
+   fixed class full-width made the reading WORSE, not better.
+
+3. **"It is `glv_divrem`" and "it is the ladder".** Timed separately, each is
+   clean. The leak only appeared with both, which was confusing until the
+   probe was made faithful: `ep_mul_glv` does TWO divisions and the first probe
+   did one. With both, the probe read 73 to 848 against gcc's 1.15 to 2.71.
+   **An isolation probe that is not faithful to the caller isolates nothing.**
+
+A fourth wrong turn is recorded because the tooling misled: gcc compiled the
+first probe to `endbr64; ret`, having deleted the work as dead, so the gcc side
+of that comparison was vacuous. The numbers looked like a clean baseline. They
+were nothing at all.
+
+### Why it survived so long
+
+Linux CI builds with gcc, which emits `cmov` here. macOS CI builds with clang,
+which does not. So the failure only ever appeared on macOS, where it was
+attributed to Apple silicon's multiplier and filed as unreproducible. The
+platform was a coincidence; the toolchain was the cause. **Varying one thing
+and attributing the result to another is the error, and it is easy to make when
+the two always change together.**
+
+### What now guards it
+
+`tools/verify/ct_branch_scan.py` looks for the instruction sequence itself:
+
+    set<cc> %r8b ; test $0x1,%r8b ; j<cc>
+
+with the register matching across all three. On the pre-fix build it reports 20
+hits, all in exactly the three affected routines. On the fixed build, under
+both compilers, zero. It is structural rather than statistical, so it cannot be
+flaky and does not need a quiet machine.
+
+A broader pattern was tried first and abandoned: pairing any flag-producing
+instruction with any following conditional jump flags ten sites on both
+compilers, every one of them fine -- the deserializers branching on public
+encoded bytes, and loop-unroll remainder checks on public trip counts. **A
+check with ten false positives is not a gate, it is something that gets
+switched off.**
+
+CI now also runs the timing tests under clang on Linux, because the codegen
+scan only finds the defect it knows about, and the reason this one hid for
+weeks is that dudect was only ever running under gcc there.
+
+### One thing that is NOT fixed, stated rather than glossed
+
+At `clang -O1` the readings are still high -- but so are they for `ep_mul`,
+the plain ladder with no GLV in it, which is clean at `-O2`, `-O3` and Release.
+So `-O1` is not a configuration this library is constant time under, and that
+is a different and broader statement than issue #30 made. Nothing builds it at
+`-O1`; Release is `-O3`. It has not been investigated further and should not be
+assumed benign.
+
+---
+
+## The original account, kept because the reasoning is the lesson
+
+
+
+> **SUPERSEDED by the section above, which resolves this. Kept because the
+> wrong turns are the useful part.**
+>
+> The section that follows was written when this looked like an Apple-silicon
+> effect that could not be reproduced anywhere else. Two of its central claims
+> are now known to be wrong, and they are the two that matter:
+>
+> - **"It does not reproduce on x86-64, at any sample size" is false.** It
+>   reproduces on x86-64 Linux under **clang**, and not under gcc, on the same
+>   machine and the same source. macOS CI builds with clang. The variable was
+>   the compiler, not the platform.
+> - **"BN only" is false.** BLS12-381's `ep_mul_glv` leaks too, 17.79 -> 52.48.
+>
+> Measured, clang 18 against gcc 13, n=18000 escalating to 72000, threshold 25:
+>
+>     ep_mul         clang  0.94           gcc 1.10
+>     ep_mul_glv     clang 32.97 -> 69.36  gcc 1.55
+>     ep2_mul        clang  1.40           gcc 0.70
+>     ep2_mul_glv    clang  7.39           gcc 1.61
+>
+> The plain ladders are clean under both. Only the GLV decomposition paths are
+> affected, which points at the decomposition rather than the ladder or the
+> field arithmetic. Not caused by the GMP removal: the pre-#24 tree built with
+> clang reads 129 -> 230.
+>
+> One mechanism is ruled out. While writing `src/arith/wide.c` for #24, clang
+> was caught compiling a branch-free masked select into a real branch, because
+> `0 - borrow` is provably 0 or ~0. There is no such `neg`-then-branch and no
+> sign-shift-then-branch in clang's `ec.c`, `fpx.c` or `fp.c`. The open lead is
+> that gcc emits 13 `cmov` in `ep_mul_glv` where clang emits 2.
+>
+> **The experiment the section below proposes is no longer needed.** Nobody has
+> to find an Apple-silicon machine. `CC=clang cmake -B build
+> -DCMAKE_BUILD_TYPE=Release && ./build/dudect_test ep_mul_glv 18000`
+> reproduces it on an ordinary Linux box. Issue #30 carries the detail.
+>
+> The original account is kept below, unedited, because how the wrong
+> conclusion was reached is the useful part: every individual measurement in it
+> was correct, and the error was reasoning about a platform when only one
+> toolchain had been varied.
+
+### The original account, as written, now known to be wrong about the cause
 
 Recorded because it is NOT explained, and a future session should not have to
 rediscover it.
@@ -2537,6 +2683,264 @@ hardware explanation and the right response is a documented platform caveat. A
 reading that stays low means run 57 was a runner artefact after all. A reading
 that grows on x86-64 too would mean the review above missed something, and
 that is the case worth finding.
+
+## Phase 6 — assembly Montgomery multiplication (issue #7)
+
+Issue #7 opens with a condition: **conditional on Phase 4 measurement showing
+limb arithmetic is the bottleneck. Do not write assembly to make `malloc`
+faster.** That measurement had never been taken on x86-64, so it came first.
+
+### The gate, measured two ways
+
+`perf` is not available in this environment, so neither way is a profiler.
+
+**In situ.** Run a pairing. Run it again with `fp_mul` doing its work twice,
+into a scratch destination that is then consumed, and subtract. The difference
+IS the time that routine occupies inside the pairing, at the pairing's own
+cache state and instruction mix. Both runs go through the same wrapper, so the
+call overhead cancels, and the pairing result is checked unchanged.
+
+    BLS12-381    fp_mul 49.5%    fp_add 20.9%    fp_sub 11.7%
+    BN-462       fp_mul 66.6%    fp_add 13.6%    fp_sub 12.3%
+
+**Count times cost.** `--wrap` at link time counts the calls one pairing makes,
+with no source change; a separate binary times each primitive standalone.
+
+    BLS12-381    19871 fp_mul, 42039 fp_add, 29635 fp_sub
+    BN-462       31229 fp_mul, 61776 fp_add, 47456 fp_sub
+
+The two agree on BLS12-381 (50-55% against 49.5%). On BN-462 the estimate came
+to more than the whole pairing, which is how you learn that multiplying a
+standalone per-call latency by a call count overstates the in-pairing cost. The
+in-situ number is the one to believe.
+
+Either way: limb arithmetic is essentially all of it, `fp_mul` is the largest
+single piece, and there is no `malloc` in the path to blame.
+
+### What C can and cannot do
+
+Before assuming assembly was needed, the best plain C was tried: the width
+fixed at compile time, the CIOS loops unrolled by hand, the accumulator in
+named locals, and `-mbmi2` so `mulx` was available. **1.19x.**
+
+What it cannot express is two carry chains. `adcx` carries through the carry
+flag and `adox` through the overflow flag, so the low and the high halves of
+the partial products accumulate at the same time instead of queueing behind one
+flag. There is no C for that. GCC at `-O2` also left the outer CIOS loop rolled
+with only 11 `mul` instructions in the body and 122 `mov`s of spill traffic.
+
+AArch64 has no second carry chain, so it wins differently: `mul`, `umulh` and
+`ldp` do not touch the flags, so the multiplies and loads for the next limbs
+issue in between the `adds` and `adcs` that consume the previous ones.
+
+### Results
+
+`fp_mul` alone, x86-64, measured against the portable C in the same binary:
+
+    6 limbs (BLS12-381)   63.73 -> 32.19 ns   1.91x
+    8 limbs (BN-462)     105.85 -> 52.96 ns   2.00x
+    8 limbs (BLS12-461)  115.56 -> 54.64 ns   2.11x
+
+End to end, `bench/compare.py --ab` over six rounds, every operation faster and
+none regressed:
+
+    BLS12-381   pairing 2118.8 -> 1559.2 us   1.36x
+    BN-462      pairing 5158.9 -> 2921.8 us   1.77x
+
+AArch64, on the macOS arm64 runner, same harness, five rounds:
+
+    BLS12-381   pairing 1523.8 -> 1166.9 us   1.31x
+    BN-462      pairing 3814.8 -> 2651.9 us   1.45x
+
+All four routines are above the 1.2x the issue sets as the price of being
+carried, so none is deleted. Every operation moved in the right direction on
+both architectures, with 100% sign agreement across rounds.
+
+### No dedicated squaring, and why
+
+An older note in `fp_sqr` deferred a squaring routine to Phase 6. Phase 6
+measured what one would be worth and did not write it. Only **4.7%** of the
+`fp_mul` calls in a BLS12-381 pairing have `a == b`, and 5.4% on BN-462,
+because the Fp2, Fp6 and Fp12 layers carry their own squaring formulas and
+never reach `fp_sqr` with equal operands. A third off the partial products of
+5% of the multiplies is under 1% of a pairing, for four more hand-written
+routines to keep correct.
+
+### Two preconditions, proved rather than recalled
+
+Both are stated at the top of each `.S` file, because someone adding a curve
+will need them.
+
+1. **`a < p` on entry**, which is what keeps `T < 2p` through every round and
+   makes ONE conditional subtraction enough at the end. Every caller satisfies
+   it because Montgomery representatives are reduced.
+2. **A sparse modulus, `p < 2^(64n-1)`.** The `n+1` word accumulator then never
+   overflows, so the high-half chain's carry out of the top word is always zero
+   and is not added anywhere. 381 < 383, and 461 and 462 are both < 511. A
+   `_Static_assert` on `FP_BITS` holds it for a future curve.
+
+### How the fallback is kept honest
+
+The portable C is not a second-best copy left to rot. It is the definition of
+what `fp_mul` means:
+
+- `fp_mul_portable` is public and `test/fp_difftest.c` runs BOTH against GMP on
+  every check, then compares them to each other bit for bit, including the
+  three aliasing shapes. Vectors never alias, and the assembly writes its
+  output only after its last read of `a` and `b`, so no value-based test would
+  catch that if it broke.
+- CI runs the entire suite a second time with `ELIPS_NO_ASM=1`.
+- The backend is chosen once from CPUID and `fp_difftest` prints which one it
+  used, so a green run states the path it exercised instead of leaving it to be
+  inferred from the build flags.
+
+dudect at twenty times the CI sample: `max|t|` 1.26 on BLS12-381 and 1.54 on
+BN-462, against a threshold of 25. On the macOS arm64 runner all eighteen
+dudect targets pass with the assembly in, including the two BN ones recorded
+above as an unresolved intermittent reading.
+
+### Verifying AArch64 from an x86-64 machine
+
+This session had no arm64 hardware. Two substitutes, and it matters which
+question each one answers.
+
+**Correctness: qemu-user with a cross toolchain.** The whole library
+cross-builds for AArch64 and every non-timing test passes under emulation, all
+three curves, both limb widths, with the assembly and again with
+`ELIPS_NO_ASM=1`. 34 tests each way, including the RFC 9380 vectors.
+
+    cmake -B build-a64 -DCMAKE_TOOLCHAIN_FILE=... -DCMAKE_BUILD_TYPE=Release
+
+with `CMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/qemu-aarch64-static`, needing
+`gcc-aarch64-linux-gnu`, `qemu-user-static` and `libgmp-dev:arm64`.
+
+**Speed: not qemu.** qemu translates instructions; it does not model a
+pipeline. Any number taken under it would be invented. The speed half of the
+gate needs arm64 hardware, which for this repository means the macOS runner, so
+there is a manual-only `aarch64-benchmark` CI job that measures it there. Its
+numbers are in **Results** above. Run it from the Actions tab when the assembly
+changes; it is deliberately not on the push path, because it is a measurement
+and should not fail a pull request on a noisy shared runner.
+
+### A bug that assembles cleanly and links nowhere
+
+The first AArch64 push turned the macOS jobs red:
+
+    Undefined symbols for architecture arm64:
+      "_elips_fp_mul_6_aarch64", referenced from: _fp_mul in ...
+
+A cpp macro cannot contain a newline, so `FUNC_BEGIN` separated its directives
+with semicolons. **On arm64 Darwin `;` begins a comment.** The `.globl` on that
+line survived; the `.p2align` and the label itself did not. The result is an
+object that declares the symbol and never defines it, and the assembler says
+nothing at all.
+
+Each macro now expands to at most one directive and the call sites stack them
+on separate source lines.
+
+It can be checked without a Mac, and this is worth keeping: clang
+cross-assembles for Darwin targets and `llvm-nm` reads Mach-O.
+
+    clang -target arm64-apple-macos11 -c src/arith/fp_mul_aarch64.S -o /tmp/a.o
+    llvm-nm /tmp/a.o        # U before the fix, T after
+
+## GMP became a test dependency (issue #24)
+
+Milestone 1 of the developer-API epic, #23. The shipped library now has no
+runtime dependencies at all.
+
+Proven, not asserted: a program exercising hash-to-curve, random scalars, the
+pairing and both inversions links and runs against the static library with **no
+`-lgmp`**. The same link against the previous build fails with 11 undefined GMP
+references. `nm -u` on the archive reports zero GMP symbols.
+
+That one line in the README was what stood between this library and a browser
+build, a Python wheel and an npm package.
+
+### It was three operations, not a library
+
+| Was | Now |
+|---|---|
+| `mpn_sec_div_r`, two call sites | `elips_mod_wide`, `src/arith/wide.c` |
+| `mpz_invert` in `fp_inv_vartime` | in-tree binary extended Euclid |
+| `mpn_sec_invert` in `fp_inv_sec` | deleted; the check moved into the test |
+
+The primary `fp_inv` already needed nothing: it has been in-tree
+Bernstein-Yang divsteps since §10.7.
+
+### What the reduction costs, stated rather than buried
+
+    elips_mod_wide     2607 ns
+    GMP mpn_sec_div_r     85 ns     thirty times faster
+
+Thirty times slower is a real cost. End to end it is small, because neither
+caller is a hot loop: about 3% of a `hash_to_g1`, about 1% of a `hash_to_g2`,
+and nothing anywhere else. The pairing, the ladders and the final exponentiation
+do not call it at all.
+
+Two things were measured before settling on the shape. Specialising the widths
+as compile-time literals so the compiler could unroll gained 3%, which says the
+cost is the algorithm and not the code generation. Seeding the accumulator with
+the top `dn-1` limbs instead of shifting them in one bit at a time gained 2.6x,
+6673 ns -> 2607 ns, and is kept.
+
+**A near-miss worth recording.** The seeding change was nearly reverted as a
+regression, on the strength of two numbers taken in separate runs (2771 vs
+2997). Timing both in one binary showed the opposite, and by a wide margin.
+That is the third time in this repository that a cross-run comparison has
+pointed the wrong way. `bench/compare.py` exists because of the first two. The
+rule that keeps being relearned: **if two numbers are going to be divided, they
+have to be measured in the same process.**
+
+### fp_inv_vartime had to stay variable time
+
+The obvious simplification was to route it to the constant-time `fp_inv` and
+delete it. That would have been wrong: it is the **negative control** in
+`test/dudect_test.c`, the routine that proves the timing harness can detect a
+leak at all. Pointing it at a constant-time implementation would have silently
+turned the control into one that always passes, which is worse than having
+none. It is now an in-tree binary extended Euclid that still branches on its
+operand at every step, and still reads `max|t| = 857`.
+
+### fp_inv_sec is gone, and the test got stronger
+
+It was an `mpn_sec_invert` wrapper the library shipped for one reason: so
+`edge_test` could check `fp_inv` against something. With GMP out of the
+library that was no longer possible, and it turned out not to be wanted either.
+The check now runs against GMP **directly**, in the test. Checking our routine
+against a third party is a stronger statement than checking it against another
+of our routines.
+
+That is the general shape of why GMP is still here at all: `fp_difftest`
+compares the whole Montgomery layer against `mpz`, the new `wide_test` compares
+the reduction against `mpn_sec_div_r` on 18324 values per curve, and
+`edge_test` checks both inversions against `mpz_invert`. Agreement with an
+independent implementation is evidence; agreement with ourselves is not.
+
+### The timing tests caught a bug, which is why they exist
+
+The masked select in the new reduction is written branch-free. clang at `-O2`
+compiled it into a branch anyway:
+
+    neg  %r11        ; r11 is the 0-or-1 borrow, so CF = (borrow != 0)
+    jae  ...         ; branch on the mask, into one of two copy loops
+
+It could do that because `0 - borrow` is provably `0` or `~0`, which makes the
+two arms of the select provably "take this one" or "take that one". dudect read
+`max|t| = 0.99` under gcc and `113 -> 284`, growing with the sample, under
+clang. Laundering the mask through an empty `asm` with a read-write operand
+fixes it: the branch is gone from the disassembly and clang reads 2.27 at
+twenty times the CI sample.
+
+**Generalise this before writing another masked select.** Any mask the compiler
+can prove is one of two values is a branch waiting to be emitted. The existing
+selects in `fp.c`, `fpx.c` and `ec.c` pass dudect under both compilers today,
+but several of them build their masks the same way and are only safe by
+accident of inlining. `ct_opaque` in `src/arith/wide.c` is the pattern.
+
+Hunting that bug is also what turned up issue #30: the long-unresolved GLV
+timing reading is a clang effect, not an Apple-silicon one, and reproduces on
+x86-64. See the corrected box above.
 
 ---
 
@@ -2612,16 +3016,16 @@ so their vectors pin self-consistency.
 1. **Read `MODERNIZATION_PLAN.md` §10.** Every open item now has a decision, a
    citation and a status. §10.10 revises the Phase 6 assembly target and §10.3
    is the largest available win.
-2. **Take a profile on an x86-64 machine.** Every measurement through Phase 4
-   was on Apple Silicon and Phase 5's on a slow VM. Phase 6 is conditional on a
-   profile and that profile has not been taken on the target architecture.
+2. ~~**Take a profile on an x86-64 machine.**~~ Done, see the Phase 6 assembly
+   section: `fp_mul` is 49.5% of a BLS12-381 pairing and 66.6% of a BN-462 one,
+   measured in situ rather than estimated.
 
 ## Ranked by value, from the survey
 
 | Work | Worth | Risk |
 |---|---|---|
 | Fast subgroup tests (§10.3) | ~1/3 of the pairing | conditions must be derived and asserted, not recalled |
-| AVX-512 IFMA on x86-64 (§10.10) | ~3x on that architecture | large, and needs the C fallback beside it |
+| ~~AVX-512 IFMA on x86-64 (§10.10)~~ | ~~~3x~~ measured at 1.18x batched, and 4.0x SLOWER as a drop-in (#40) | deleted by the §6 gate; the ~3x compared a paper's machine against ours |
 | Multi-pairing + fixed-argument precomputation (§10.6) | ~40% of a signature verification | low; it is bookkeeping over the existing loop |
 | Karabina compressed squaring (§10.5) | 10–15% of the final exponentiation | low |
 | GLV on G1, and on BN G2 (§10.4) | ~1.4x on those ladders | low; the constant-time decomposition already exists |
@@ -2671,12 +3075,20 @@ Everything in the previous hand-offs still holds. Added by Phase 5b:
 - ~~`hash_to_g2` rebuilds a window table for each of its two short ladders.~~
   Done, though not the way that note suggested: the tables could never be
   shared, the doublings could.
-- No assembly (issue #7), deferred.
-- No signature layer. §10.8 explains why that line is where it is.
-- BN-462 has no fast G2 cofactor chain. (GLV on both its groups is done.)
-- `gh-pages` is vestigial. Pages deploys from `.github/workflows/docs.yml` as
-  of #22 with `build_type: workflow`, so nothing writes to that branch any
-  more and it can be deleted.
+- ~~No assembly (issue #7).~~ Done on x86-64 and AArch64, both limb widths,
+  and `fp_add`/`fp_sub` too as of #37 -- which turned out to be the larger win
+  on x86-64, not IFMA: 1.58x on a pairing, because the profile found addition
+  and subtraction were half the time and had no assembly at all. AVX-512 IFMA
+  was then measured and NOT shipped (#40): 4.0x slower as a drop-in, 1.18x
+  fully batched, under the §6 bar. See §10.10a.
+- ~~No signature layer.~~ Done, issue #25, and §10.8's reasoning held rather
+  than being overturned. It said signing and aggregation "can be built on top
+  without touching this library", and `elips_bls` is exactly that: a separate
+  CMake target over the public headers, so a project that wants the pairing
+  and not the protocol still ignores it. `include/elips/bls.h`.
+- ~~`gh-pages` is vestigial.~~ Deleted. Pages deploys from
+  `.github/workflows/docs.yml` as of #22 with `build_type: workflow`, so
+  nothing wrote to that branch any more.
 - The IACR survey behind §10 was done through search abstracts: the egress
   policy blocks `eprint.iacr.org`, so no full text was read. Citations are
   pointers, not sources of copied formulas.

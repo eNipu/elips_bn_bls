@@ -1,5 +1,5 @@
 /*
- * Optimal ate Miller loop over Jacobian coordinates.
+ * Optimal ate Miller loop over homogeneous projective coordinates.
  *
  * Line functions
  * --------------
@@ -21,140 +21,195 @@
  * final exponentiation because (p^2-1) divides (p^12-1)/r, so the pairing value
  * is unchanged. That removes every division from the loop.
  *
- * For a Jacobian T = (X, Y, Z), doubling gives lambda = 3X^2/(2YZ) and
- * x_T = X/Z^2, y_T = Y/Z^3. Scaling by xi*2YZ^3 leaves
+ * T = (X, Y, Z) is homogeneous projective: x_T = X/Z, y_T = Y/Z, and the twist
+ * is Y^2 Z = X^3 + b' Z^3. Doubling gives lambda = 3X^2/(2YZ), so scaling the
+ * line by xi*2YZ^2 clears every denominator and leaves
  *
- *     c0 = xi * yP * (2YZ^3)
- *     c3 = 3X^3 - 2Y^2
- *     c5 = -3X^2 * Z^2 * xP
+ *     c0 = xi * yP * 2YZ^2
+ *     c3 = 3X^3 - 2Y^2 Z
+ *     c5 = -3X^2 * Z * xP
  *
- * and for mixed addition with affine Q, writing H = xQ*Z^2 - X and
- * R = yQ*Z^3 - Y, scaling by xi*H*Z^3 leaves
+ * and for mixed addition with affine Q, writing H = xQ*Z - X and
+ * R = yQ*Z - Y, scaling by xi*H*Z leaves
  *
- *     c0 = xi * yP * (H*Z^3)
+ *     c0 = xi * yP * H * Z
  *     c3 = R*X - Y*H
- *     c5 = -R * Z^2 * xP
+ *     c5 = -R * Z * xP
+ *
+ * dbl_line does not use the doubling form above as written; see the note on
+ * the function, which divides it by one more factor of Z and then spends the
+ * curve equation to remove the cubing.
  */
 #include "elips/pairing.h"
 #include <string.h>
 
-/* f *= (c0 + c3 w^3 + c5 w^5).
- *
- * In storage terms the sparse element is L0 = (c0,0,0), L1 = (0,c3,c5), so
- * Karatsuba over fp6 costs 3 + 6 + 6 = 15 fp2 multiplications against 18 for a
- * dense fp12 multiply.
- *
- * ponytail: the legacy code reached 2 non-trivial coefficients by rescaling P
- * so that yP became 1. Worth copying if the final measurement asks for it; the
- * ceiling here is those 15 multiplications. */
-/* Takes the two fp6 halves separately rather than the fp12.
- *
- * Not a style choice: given an fp12_t parameter, GCC narrows what it believes
- * f[1] to be the moment the body indexes into it, and then reports every later
- * whole-fp6 access to f[1] as a 288-byte write into a 96-byte object. The
- * object really is 288 bytes and the code was correct, but a false warning that
- * cannot be distinguished from a true one is worth the signature change.
- * Passing the halves gives GCC types it reasons about correctly, and costs
- * nothing at runtime. */
-static void fp12_mul_sparse035(fp6_t f0, fp6_t f1,
-                               const fp2_t c0, const fp2_t c3, const fp2_t c5)
-{
-    fp6_t t0, t1, s, u;
-
-    /* t0 = a0 * (c0,0,0) */
-    fp2_mul(t0[0], f0[0], c0);
-    fp2_mul(t0[1], f0[1], c0);
-    fp2_mul(t0[2], f0[2], c0);
-
-    /* t1 = a1 * (0,c3,c5), using v^3 = xi:
-     *   r0 = (a1*c5 + a2*c3)*xi
-     *   r1 =  a0*c3 + a2*c5*xi
-     *   r2 =  a0*c5 + a1*c3   */
-    {
-        const fp_t *a0 = f1[0], *a1 = f1[1], *a2 = f1[2];
-        fp2_t m1, m2, m3, m4, m5, m6;
-        fp2_mul(m1, a1, c5); fp2_mul(m2, a2, c3);
-        fp2_add(t1[0], m1, m2); fp2_mul_xi(t1[0], t1[0]);
-        fp2_mul(m3, a0, c3); fp2_mul(m4, a2, c5); fp2_mul_xi(m4, m4);
-        fp2_add(t1[1], m3, m4);
-        fp2_mul(m5, a0, c5); fp2_mul(m6, a1, c3);
-        fp2_add(t1[2], m5, m6);
-    }
-
-    /* s = (a0 + a1) * (c0, c3, c5) */
-    fp6_add(s, f0, f1);
-    {
-        fp6_t L; fp2_copy(L[0], c0); fp2_copy(L[1], c3); fp2_copy(L[2], c5);
-        fp6_mul(s, s, L);
-    }
-    fp6_sub(s, s, t0);
-    fp6_sub(s, s, t1);
-
-    fp6_mul_v(u, t1);
-    fp6_add(f0, t0, u);
-    fp6_copy(f1, s);
-}
-
 /* T <- 2T, and f *= the tangent line at T evaluated at P.
  *
- * In homogeneous coordinates x_T = X/Z and y_T = Y/Z, so the tangent slope is
- * 3X^2/(2YZ). Scaling the line by xi*2YZ^2 clears every denominator and leaves
+ * Two changes from the form derived in the file header, which together take
+ * this from 11 Fp2 multiplications and 3 squarings to 4 and 6.
  *
- *     c0 = xi * yP * (2 Y Z^2)
- *     c3 = 3X^3 - 2 Y^2 Z
- *     c5 = -3 X^2 Z * xP
+ * First, the line is scaled by one more factor of Z, which is legitimate for
+ * the same reason every other scaling here is: Z lies in Fp2 and dies in the
+ * final exponentiation. That turns the header's
  *
- * which is a term simpler than the Jacobian version this replaced. The xi and
- * the common denominator both live in Fp2 and die in the final exponentiation,
- * so the pairing value is unchanged. */
+ *     c0 = xi yP 2YZ^2,  c3 = 3X^3 - 2Y^2 Z,  c5 = -3X^2 Z xP
+ *
+ * into
+ *
+ *     c0 = xi yP (2YZ),  c3 = (3X^3 - 2Y^2 Z)/Z,  c5 = -3X^2 xP
+ *
+ * and c3 is then paid for with the curve equation rather than a cubing.
+ * Y^2 Z = X^3 + b'Z^3 gives X^3 = Y^2 Z - b'Z^3, so
+ *
+ *     (3X^3 - 2Y^2 Z)/Z = (3(Y^2 Z - b'Z^3) - 2Y^2 Z)/Z = Y^2 - 3b'Z^2
+ *
+ * which costs one squaring already needed for the doubling and one
+ * multiplication by the constant 3b'. The X^3 is gone, and with it the only
+ * term that forced a multiplication chain.
+ *
+ * Second, the doubling drops the Renes-Costello-Batina complete formulas for
+ * the dedicated ones for Y^2 Z = X^3 + b'Z^3:
+ *
+ *     X3 = 2XY(Y^2 - 9b'Z^2)
+ *     Y3 = (Y^2 + 9b'Z^2)^2 - 108 b'^2 Z^4
+ *     Z3 = 8 Y^3 Z
+ *
+ * Why that is safe here, and it is worth being precise because a wrong
+ * argument fails silently. The dedicated formulas are undefined only at the
+ * identity (Z = 0) and at 2-torsion (Y = 0). T is always [v]Q for v the value
+ * of the processed prefix of ELIPS_LOOP, and Q has odd prime order r.
+ *
+ *   - T is never 2-torsion. [v]Q has order r/gcd(v,r), which is odd for every
+ *     v, and a point of odd order is 2-torsion only if it is the identity.
+ *   - T is never the identity. ELIPS_LOOP is a NAF: digits in {-1,0,1} with no
+ *     two adjacent non-zero, leading digit +-1. For a prefix of length k+1 the
+ *     value is bounded below by 2^k - (2^(k-2) + 2^(k-4) + ...) > 2^(k-1), so
+ *     it is never zero, and above by the loop parameter, which is far smaller
+ *     than r. So r never divides v.
+ *
+ * The same two facts are what make the extra division by Z legal: Z = 0 would
+ * have made it a division by zero.
+ *
+ * Addition steps are untouched. add_line goes through homog_add below, the RCB
+ * complete addition, whose completeness covers the cases this function no
+ * longer does.
+ *
+ * The line and the doubled point are still computed together so that Y^2, Z^2
+ * and 2YZ are each formed once; splitting them cost 11% of the Miller loop
+ * when it was measured. */
+/* RCB Algorithm 7, the complete addition, in homogeneous projective
+ * coordinates, private to the Miller loop.
+ *
+ * This used to be a call to ep2_add. It is a copy rather than a call because
+ * ep2_t is Jacobian now (x = X/Z^2), while T here is homogeneous (x = X/Z),
+ * which is what dbl_line and add_line and the line derivation in this file's
+ * header are all written for. The two conventions agree only when Z = 1, which
+ * is how T starts and not how it stays.
+ *
+ * Converting the Miller loop to Jacobian was considered and rejected: it is at
+ * 1.18x against blst on a doubling-and-line formula derived specifically for
+ * homogeneous coordinates and measured at 4M + 6S, and there is nothing to win
+ * there, only a tuned derivation to get wrong. The generic point arithmetic
+ * went Jacobian because its doubling is 2M + 5S against 4M + 5S; this loop
+ * does not use that doubling. See issue #50.
+ *
+ * Byte-identical to the ep2_add it replaced, deliberately: the pairing digest
+ * over 3,000 inputs did not move on any of the three curves. */
+static void homog_add(ep2_t *r, const ep2_t *p, const ep2_t *q)
+{
+    fp2_t t0, t1, t2, t3, t4, x3, y3, z3, b3, b;
+    ep2_curve_b(b);
+    fp2_add(b3, b, b); fp2_add(b3, b3, b);
+
+    fp2_mul(t0, p->x, q->x);
+    fp2_mul(t1, p->y, q->y);
+    fp2_mul(t2, p->z, q->z);
+
+    fp2_add(t3, p->x, p->y);
+    fp2_add(t4, q->x, q->y);
+    fp2_mul(t3, t3, t4);
+    fp2_add(t4, t0, t1);
+    fp2_sub(t3, t3, t4);
+
+    fp2_add(t4, p->y, p->z);
+    fp2_add(x3, q->y, q->z);
+    fp2_mul(t4, t4, x3);
+    fp2_add(x3, t1, t2);
+    fp2_sub(t4, t4, x3);
+
+    fp2_add(x3, p->x, p->z);
+    fp2_add(y3, q->x, q->z);
+    fp2_mul(x3, x3, y3);
+    fp2_add(y3, t0, t2);
+    fp2_sub(y3, x3, y3);
+
+    fp2_add(x3, t0, t0);
+    fp2_add(t0, x3, t0);
+    fp2_mul(t2, b3, t2);
+
+    fp2_add(z3, t1, t2);
+    fp2_sub(t1, t1, t2);
+    fp2_mul(y3, b3, y3);
+
+    fp2_mul(x3, t4, y3);
+    fp2_mul(t2, t3, t1);
+    fp2_sub(x3, t2, x3);
+
+    fp2_mul(y3, y3, t0);
+    fp2_mul(t1, t1, z3);
+    fp2_add(y3, t1, y3);
+
+    fp2_mul(t0, t0, t3);
+    fp2_mul(z3, z3, t4);
+    fp2_add(z3, z3, t0);
+
+    fp2_copy(r->x, x3); fp2_copy(r->y, y3); fp2_copy(r->z, z3);
+}
+
 static void dbl_line(ep2_line_t *L, ep2_t *T)
 {
-    /* The line and the doubled point are computed together so that X^2, Y^2,
-     * Z^2, XY and YZ are each formed once. Splitting them into a line
-     * evaluation followed by a call to ep2_dbl cost 11% of the Miller loop,
-     * measured -- the shared subexpressions are most of the work. */
-    fp2_t XX, YY, ZZ, XY, YZ, t, u, la, lb, c3, b3;
-    fp2_t z3, x3, y3;
+    fp2_t B, C, E, F, H, J, t, u, x3, y3, z3;
 
-    fp2_sqr(XX, T->x);
-    fp2_sqr(YY, T->y);
-    fp2_sqr(ZZ, T->z);
-    fp2_mul(XY, T->x, T->y);
-    fp2_mul(YZ, T->y, T->z);
+    fp2_sqr(B, T->y);                           /* B = Y^2      */
+    fp2_sqr(C, T->z);                           /* C = Z^2      */
+    fp2_sqr(J, T->x);                           /* J = X^2      */
 
-    /* ---- line: c3 = 3X^3 - 2Y^2 Z, c5 = -3X^2 Z xP, c0 = xi yP 2YZ^2 ---- */
-    fp2_mul(t, XX, T->x);                       /* X^3        */
-    fp2_add(u, t, t); fp2_add(c3, u, t);        /* 3X^3       */
-    fp2_mul(t, YY, T->z); fp2_add(t, t, t);     /* 2 Y^2 Z    */
-    fp2_sub(c3, c3, t);
+    /* H = 2YZ from a squaring rather than a multiplication, which is the
+     * trade the whole formula is built on: an Fp2 square is 2 Fp
+     * multiplications against 3 for an Fp2 multiply. */
+    fp2_add(t, T->y, T->z);
+    fp2_sqr(H, t);
+    fp2_sub(H, H, B);
+    fp2_sub(H, H, C);
 
-    fp2_mul(t, XX, T->z);                       /* X^2 Z      */
-    fp2_add(u, t, t); fp2_add(u, u, t);         /* 3 X^2 Z    */
-    fp2_neg(lb, u);                             /* c5 = xP * lb */
+    ep2_curve_b(t);                             /* b'           */
+    fp2_add(u, t, t); fp2_add(u, u, t);         /* 3b'          */
+    fp2_mul(E, u, C);                           /* E = 3b'Z^2   */
+    fp2_add(F, E, E); fp2_add(F, F, E);         /* F = 9b'Z^2   */
 
-    fp2_mul(t, YZ, T->z);                       /* Y Z^2      */
-    fp2_add(t, t, t);
-    fp2_mul_xi(la, t);                          /* c0 = yP * la */
+    /* ---- line: c0 = xi yP (2YZ), c3 = Y^2 - 3b'Z^2, c5 = -3X^2 xP ---- */
+    fp2_mul_xi(L->a, H);
+    fp2_add(t, J, J); fp2_add(t, t, J);         /* 3X^2         */
+    fp2_neg(L->b, t);
+    fp2_sub(L->c, B, E);
 
-    /* ---- RCB doubling, reusing the same squares ---- */
-    ep2_curve_b(b3);
-    fp2_add(t, b3, b3); fp2_add(b3, t, b3);     /* 3b */
+    /* ---- doubling ---- */
+    fp2_mul(t, T->x, T->y);
+    fp2_add(t, t, t);                           /* 2XY          */
+    fp2_sub(u, B, F);                           /* Y^2 - 9b'Z^2 */
+    fp2_mul(x3, t, u);
 
-    fp2_add(z3, YY, YY); fp2_add(z3, z3, z3); fp2_add(z3, z3, z3);  /* 8Y^2 */
-    fp2_mul(t, b3, ZZ);                         /* b3 Z^2 */
-    fp2_mul(x3, t, z3);
-    fp2_add(y3, YY, t);
-    fp2_mul(z3, YZ, z3);
-    fp2_add(u, t, t); fp2_add(u, u, t);         /* 3 b3 Z^2 */
-    fp2_sub(u, YY, u);                          /* Y^2 - 3b3Z^2 */
-    fp2_mul(y3, u, y3);
-    fp2_add(y3, x3, y3);
-    fp2_mul(x3, u, XY);
-    fp2_add(x3, x3, x3);
+    fp2_add(t, B, F);                           /* Y^2 + 9b'Z^2 */
+    fp2_sqr(y3, t);
+    fp2_sqr(t, E);                              /* E^2          */
+    fp2_add(u, t, t); fp2_add(u, u, t);         /* 3E^2         */
+    fp2_add(u, u, u); fp2_add(u, u, u);         /* 12E^2 = 108b'^2 Z^4 */
+    fp2_sub(y3, y3, u);
+
+    fp2_mul(z3, B, H);                          /* 2Y^3 Z       */
+    fp2_add(z3, z3, z3); fp2_add(z3, z3, z3);   /* 8Y^3 Z       */
 
     fp2_copy(T->x, x3); fp2_copy(T->y, y3); fp2_copy(T->z, z3);
-
-    fp2_copy(L->a, la); fp2_copy(L->b, lb); fp2_copy(L->c, c3);
 }
 
 /* T <- T + Q (Q affine), and f *= the chord line evaluated at P.
@@ -184,8 +239,8 @@ static void add_line(ep2_line_t *L, ep2_t *T, const fp2_t qx, const fp2_t qy)
     fp2_mul(t, H, T->z);
     fp2_mul_xi(la, t);                          /* c0 = yP * la */
 
-    ep2_from_affine(&Qp, qx, qy);
-    ep2_add(T, T, &Qp);
+    ep2_from_affine(&Qp, qx, qy);        /* Z = 1, so the two conventions agree */
+    homog_add(T, T, &Qp);
 
     fp2_copy(L->a, la); fp2_copy(L->b, lb); fp2_copy(L->c, c3);
 }
@@ -198,8 +253,29 @@ static void line_mul(fp12_t f, const ep2_line_t *L, const fp_t px, const fp_t py
     fp2_t c0, c5;
     fp2_mul_fp(c0, L->a, py);
     fp2_mul_fp(c5, L->b, px);
-    fp12_mul_sparse035(f[0], f[1], c0, L->c, c5);
+    fp12_mul_sparse035w(f[0], f[1], c0, L->c, c5);
 }
+
+/* Every line is applied scaled by w, because that is what makes the sparse
+ * multiply 13 fp2 products instead of 15, and NOTHING PUTS IT BACK. The Miller
+ * value this loop returns is the true one times some power of w.
+ *
+ * That is allowed for the same reason the file header's line scalings are,
+ * only wider. w^6 = xi lies in Fp2, so the order of w divides 6(p^2 - 1),
+ * while r divides p^12 - 1 and no smaller p^k - 1 because the embedding degree
+ * is 12, and r is far larger than 6. So r divides neither factor, r cannot
+ * divide the order of w, and w^((p^12 - 1)/r) = 1: every power of w dies in
+ * the final exponentiation, exactly as every Fp2 factor does.
+ *
+ * pairing_test.c checks this rather than taking the argument on trust, by
+ * scaling a Miller value by w^1 through w^5 and confirming the final
+ * exponentiation is unmoved.
+ *
+ * The first version tracked the accumulated exponent and divided it out at the
+ * end of each loop. That code was written and was correct, and it is gone:
+ * sabotaging the fixup changed no answer, which is how the wider freedom was
+ * noticed.
+ */
 
 /* The direct forms, unchanged in behaviour: line then apply. Splitting them
  * costs nothing -- the values are the same ones, just handed over instead of
@@ -732,8 +808,8 @@ int ep_in_subgroup(const ep_t *p)
      * 255 on BLS12-381. */
     ep_t lhs, rhs;
     ep_phi(&lhs, p);
-    ep_mul(&rhs, p,    ELIPS_ABSX, ELIPS_ABSX_BITS);
-    ep_mul(&rhs, &rhs, ELIPS_ABSX, ELIPS_ABSX_BITS);
+    ep_mul_pubconst(&rhs, p,    ELIPS_ABSX, ELIPS_ABSX_BITS);
+    ep_mul_pubconst(&rhs, &rhs, ELIPS_ABSX, ELIPS_ABSX_BITS);
     ep_neg(&rhs, &rhs);
     return ep_eq(&lhs, &rhs);
 #endif
@@ -748,12 +824,12 @@ int ep2_in_subgroup(const ep2_t *q)
     ep2_t lhs, rhs;
     ep2_psi(&lhs, q);
 #ifdef ELIPS_FAMILY_BLS12
-    ep2_mul(&rhs, q, ELIPS_ABSX, ELIPS_ABSX_BITS);
+    ep2_mul_pubconst(&rhs, q, ELIPS_ABSX, ELIPS_ABSX_BITS);
 #if ELIPS_X_NEGATIVE
     ep2_neg(&rhs, &rhs);
 #endif
 #else
-    ep2_mul(&rhs, q, ELIPS_6XSQ, ELIPS_6XSQ_BITS);
+    ep2_mul_pubconst(&rhs, q, ELIPS_6XSQ, ELIPS_6XSQ_BITS);
 #endif
     return ep2_eq(&lhs, &rhs);
 }
