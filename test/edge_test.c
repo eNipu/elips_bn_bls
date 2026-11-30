@@ -610,11 +610,34 @@ static void test_bilinearity(void)
     fp12_exp(rhs, rhs, b, ELIPS_ORDER_BITS);
     ok(fp12_eq(lhs, rhs), "e([a]G1, [b]G2) == e(G1, G2)^(ab)");
 
+    /* bilinearity in each argument separately */
+    fp12_t e_aP, e_bQ, e_aP_only, e_bQ_only;
+    ok(elips_pairing(e_aP_only, &aP, &Q) == 1, "e([a]G1, G2) computed");
+    fp12_exp(e_aP, base, a, ELIPS_ORDER_BITS);
+    ok(fp12_eq(e_aP_only, e_aP), "e([a]G1, G2) == e(G1, G2)^a");
+
+    ok(elips_pairing(e_bQ_only, &P, &bQ) == 1, "e(G1, [b]G2) computed");
+    fp12_exp(e_bQ, base, b, ELIPS_ORDER_BITS);
+    ok(fp12_eq(e_bQ_only, e_bQ), "e(G1, [b]G2) == e(G1, G2)^b");
+
+    /* additivity in the first argument: e(P1+P2, Q) == e(P1,Q) * e(P2,Q) */
+    ep_t P2, sum, P2p;
+    ep_generator(&P2);              /* same generator is fine: use [2]G1 as P2 */
+    ep_dbl(&P2p, &P);
+    ep_add(&sum, &P, &P2p);
+    fp12_t e_sum, e_prod, e_p, e_2p;
+    ok(elips_pairing(e_p, &P, &Q) == 1 &&
+       elips_pairing(e_2p, &P2p, &Q) == 1 &&
+       elips_pairing(e_sum, &sum, &Q) == 1, "e(G1,Q), e([2]G1,Q), e([3]G1,Q) computed");
+    fp12_mul(e_prod, e_p, e_2p);
+    ok(fp12_eq(e_sum, e_prod), "e(P1+P2, Q) == e(P1,Q)*e(P2,Q)");
+
     /* The result must live in mu_r. */
     fp12_t chk, one;
     fp12_set_one(one);
     fp12_exp(chk, base, ELIPS_ORDER, ELIPS_ORDER_BITS);
     ok(fp12_eq(chk, one), "e(G1, G2)^r == 1");
+    ok(!fp12_eq(base, one), "e(G1, G2) != 1 (non-degenerate)");
 }
 
 int main(void)

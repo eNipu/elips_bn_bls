@@ -4,6 +4,17 @@
  */
 #include "elips/ec.h"
 
+#ifdef ELIPS_FAMILY_KSS16
+/* KSS16 has no sextic twist and no GLV endomorphism constants: G2 lives
+ * directly in E(Fp16) (see elips/kss16_pairing.h) and ep_phi/ep2_psi/
+ * ep2_mul_glv/ep_mul_glv are not defined.  Only the ep part of the template
+ * below is instantiated; the ep2 part is guarded out. */
+#define ELIPS_EC_NO_EP2 1
+/* ep_phi's eigenvalue constant is a BLS/BN-only parameter. */
+static const limb_t EP_BETA_DUMMY[FP_LIMBS] = { 0 };
+#define EP_BETA EP_BETA_DUMMY
+#endif
+
 /* --- curve constants ------------------------------------------------------
  * Both curves are y^2 = x^3 + b with b = +-4. The sextic twist that carries G2
  * is y^2 = x^3 + b*xi, which follows from the untwisting map the legacy code
@@ -20,6 +31,7 @@ void ep_curve_b(fp_t b)
 #endif
 }
 
+#ifndef ELIPS_EC_NO_EP2
 void ep2_curve_b(fp2_t b)
 {
     fp_t bb;
@@ -28,6 +40,7 @@ void ep2_curve_b(fp2_t b)
     fp_set_zero(b[1]);
     fp2_mul_xi(b, b);
 }
+#endif
 
 #define EC_PT ep
 #define EC_F  fp
@@ -52,6 +65,7 @@ void ep_phi(ep_t *r, const ep_t *p)
     fp_copy(r->z, p->z);
 }
 
+#ifndef ELIPS_EC_NO_EP2
 void ep2_psi(ep2_t *r, const ep2_t *p)
 {
     /* psi(x, y) = (conj(x) * gamma^-2, conj(y) * gamma^-3) on affine
@@ -69,7 +83,9 @@ void ep2_psi(ep2_t *r, const ep2_t *p)
     fp2_conj(r->y, p->y); fp2_mul(r->y, r->y, PSI_Y);
     fp2_conj(r->z, p->z);
 }
+#endif /* !ELIPS_EC_NO_EP2 */
 
+#ifndef ELIPS_EC_NO_EP2
 #define EC_PT ep2
 #define EC_F  fp2
 #define EC_FT fp2_t
@@ -79,6 +95,10 @@ void ep2_psi(ep2_t *r, const ep2_t *p)
 #undef EC_FT
 
 #include "arith/glv_scalar.h"
+#else
+/* The GLV ladders need ep2_mul/ep2_mul_glv, which do not exist for KSS16. */
+int ep2_dummy_unused(void) { return 0; }
+#endif
 
 /* ---- the two-digit ladder ------------------------------------------------
  *
@@ -143,12 +163,18 @@ static void glv_ladder2_##SUF(PTT *r, const PTT *P0, const PTT *P1,            \
     PFX##_copy(r, &acc);                                                       \
 }
 
+#if defined(ELIPS_FAMILY_BLS12) || defined(ELIPS_FAMILY_BN)
+/* The ep instance serves the GLV splits below; KSS16 has no GLV, so its
+ * ladder is not instantiated (an unused static would fail -Werror). */
 GLV_DEF_LADDER2(ep,  ep_t,  ep,  fp)
+#endif
+#ifndef ELIPS_EC_NO_EP2
 /* The ep2 instance serves BN's two-dimensional G2 split and, on both families,
  * ep2_mul2 below. BLS12's own G2 GLV stays four-dimensional and bitwise: four
  * digits at width two would index a 256-entry table, more point operations to
  * build than the ladder saves. */
 GLV_DEF_LADDER2(ep2, ep2_t, ep2, fp2)
+#endif
 
 /* Digit length rounded up to a whole number of two-bit windows. */
 #define GLV_TOP(bits) ((((bits) + 1 + 1) / 2) * 2)
@@ -168,6 +194,7 @@ GLV_DEF_LADDER2(ep2, ep2_t, ep2, fp2)
  *
  * No subgroup precondition: unlike the GLV routines this uses no endomorphism,
  * so it is correct for any two points on the twist. */
+#ifndef ELIPS_EC_NO_EP2
 void ep2_mul2(ep2_t *r, const ep2_t *P0, const limb_t *k0, int k0bits,
               const ep2_t *P1, const limb_t *k1, int k1bits)
 {
@@ -186,9 +213,11 @@ void ep2_mul2(ep2_t *r, const ep2_t *P0, const limb_t *k0, int k0bits,
     int top = k0bits > k1bits ? k0bits : k1bits;
     glv_ladder2_ep2(r, P0, P1, b0, b1, GLV_TOP(top));
 }
+#endif /* !ELIPS_EC_NO_EP2 */
+
+#if defined(ELIPS_FAMILY_BLS12) || defined(ELIPS_FAMILY_BN)
 
 #ifdef ELIPS_FAMILY_BLS12
-
 /* Two-dimensional GLV on G1.
  *
  * phi(x, y) = (beta x, y) acts on G1 as multiplication by -x^2, and |x^2| is
@@ -452,6 +481,7 @@ void ep_mul_glv(ep_t *r, const ep_t *p, const limb_t *k, int kbits)
 }
 
 #endif  /* ELIPS_FAMILY_BN */
+#endif  /* BLS12 || BN */
 
 #undef GLV_TOP
 #undef GLV_DEF_LADDER2

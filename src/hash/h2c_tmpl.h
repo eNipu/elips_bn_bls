@@ -17,6 +17,18 @@
  * password-authenticated exchange hashes a secret.
  */
 
+#if !defined(H2C_PT) && !defined(H2C_F) && !defined(H2C_FT)
+/* Standalone fallback for IDEs and language servers (e.g. clangd) */
+#define H2C_TMPL_STANDALONE 1
+#include "elips/hash_to_curve.h"
+#include "elips/h2c_params.h"
+#define H2C_ELEM(tbl, i) ((const limb_t *)(tbl) + (size_t)(i) * FP_LIMBS)
+#define H2C_PT ep
+#define H2C_F  fp
+#define H2C_FT fp_t
+#define H2C_CN H2C_G1_
+#endif
+
 #define H2C_CAT_(a, b) a##b
 #define H2C_CAT(a, b)  H2C_CAT_(a, b)
 #define M(name)        H2C_CAT(H2C_CN, name)
@@ -24,6 +36,12 @@
 #define PT(name)       H2C_CAT(H2C_PT, H2C_CAT(_, name))
 #define PTT            H2C_CAT(H2C_PT, _t)
 #define FN(name)       H2C_CAT(H2C_CAT(H2C_PT, _h2c_), name)
+
+#if defined(__GNUC__) || defined(__clang__)
+#define H2C_UNUSED __attribute__((unused))
+#else
+#define H2C_UNUSED
+#endif
 
 /* r = mask ? a : b */
 static void FN(cmov)(H2C_FT r, const H2C_FT a, const H2C_FT b, limb_t mask)
@@ -128,7 +146,7 @@ static void FN(iso_map)(H2C_FT xo, H2C_FT yo, const H2C_FT x, const H2C_FT y)
 
 #undef HORNER
 
-static void FN(map_to_curve)(PTT *out, const H2C_FT u)
+static H2C_UNUSED void FN(map_to_curve)(PTT *out, const H2C_FT u)
 {
     H2C_FT x, y, xi, yi;
     FN(map_sswu)(x, y, u);
@@ -143,7 +161,7 @@ static void FN(map_to_curve)(PTT *out, const H2C_FT u)
  *
  * All three square roots are computed and the answer selected, so the timing
  * says nothing about which candidate won. */
-static void FN(map_to_curve)(PTT *out, const H2C_FT u)
+static H2C_UNUSED void FN(map_to_curve)(PTT *out, const H2C_FT u)
 {
     H2C_FT one, tv1, tv2, tv3, tv4, x1, x2, x3, gx1, gx2, gx3;
     H2C_FT y1, y2, y3, x, y, ny;
@@ -198,6 +216,7 @@ static void FN(map_to_curve)(PTT *out, const H2C_FT u)
 
 #endif
 
+#undef H2C_UNUSED
 #undef H2C_CAT_
 #undef H2C_CAT
 #undef M
@@ -205,3 +224,12 @@ static void FN(map_to_curve)(PTT *out, const H2C_FT u)
 #undef PT
 #undef PTT
 #undef FN
+
+#if defined(H2C_TMPL_STANDALONE)
+#undef H2C_ELEM
+#undef H2C_PT
+#undef H2C_F
+#undef H2C_FT
+#undef H2C_CN
+#undef H2C_TMPL_STANDALONE
+#endif

@@ -27,7 +27,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(ELIPS_CURVE_KSS16)
+/* KSS16 carries its own parameter header with the same names (limb_t,
+ * FP_LIMBS, FP_MODULUS, FP_R2, FP_ONE, FP_MONT_N0) so that fp.c compiles
+ * against it unchanged; fp_params.h would #error because no BLS/BN curve is
+ * selected. */
+#include "elips/kss16_params.h"
+#else
 #include "elips/fp_params.h"
+#endif
 
 typedef limb_t fp_t[FP_LIMBS];
 

@@ -11,6 +11,14 @@
 
 #include "elips/ec.h"
 
+#ifdef ELIPS_FAMILY_KSS16
+/* KSS16 has no sextic twist: G2 lives in E(Fp16) directly and the pairing
+ * API is the one in elips/kss16_pairing.h.  This header stays includable so
+ * existing code that includes elips/pairing.h still compiles; the BLS/BN
+ * declarations below are guarded out. */
+#include "elips/kss16_pairing.h"
+#else
+
 /* One line function of the Miller loop, with the G1 argument factored out.
  *
  * The line through the running point T evaluated at P has only its w^0, w^3
@@ -147,4 +155,5 @@ int  elips_pairing_prec(fp12_t out, const ep_t *P, const ep2_prec_t *pc);
 int  elips_pairing_multi_prec(fp12_t out, const ep_t *P,
                               const ep2_prec_t *pc, size_t n);
 
+#endif /* !ELIPS_FAMILY_KSS16 */
 #endif /* ELIPS_PAIRING_H */

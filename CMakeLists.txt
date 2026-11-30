@@ -26,6 +26,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -44,9 +45,9 @@ option(ELIPS_WERROR      "Treat warnings as errors" OFF)
 # That is the target that gets installed and that find_package(ELiPS) hands
 # back as ELiPS::arith. The test suite still builds all three, because the
 # vectors have to cover all three.
-set(ELIPS_CURVES BLS12_381 BLS12_461 BN_462)
+set(ELIPS_CURVES BLS12_381 BLS12_461 BN_462 KSS16)
 set(ELIPS_CURVE "BLS12_381" CACHE STRING
-    "Curve for the installed library: BLS12_381 (the standard one), BLS12_461 or BN_462")
+    "Curve for the installed library: BLS12_381 (the standard one), BLS12_461, BN_462 or KSS16")
 set_property(CACHE ELIPS_CURVE PROPERTY STRINGS ${ELIPS_CURVES})
 if(NOT ELIPS_CURVE IN_LIST ELIPS_CURVES)
   message(FATAL_ERROR
@@ -88,8 +89,25 @@ set(ELIPS_ARITH_SOURCES
   src/util/random.c
   src/util/sysrand.c)
 
+# KSS16 has no Fp2 twist / GLV / hash-to-curve layer: its G2 lives directly in
+# E(Fp16), so the library for that curve swaps fpx/miller/hash out for the
+# Fp16 tower and the KSS16 pairing.
+set(ELIPS_ARITH_SOURCES_KSS16
+  src/arith/fp.c
+  src/arith/fp16.c
+  src/arith/fp16_sqrt.c
+  src/arith/ec.c
+  src/pairing/kss16_pairing.c
+  src/util/random.c
+  src/util/sysrand.c)
+
 foreach(_cv IN LISTS ELIPS_CURVES)
-  add_library(elips_arith_${_cv} STATIC ${ELIPS_ARITH_SOURCES})
+  if(_cv STREQUAL "KSS16")
+    set(_srcs ${ELIPS_ARITH_SOURCES_KSS16})
+  else()
+    set(_srcs ${ELIPS_ARITH_SOURCES})
+  endif()
+  add_library(elips_arith_${_cv} STATIC ${_srcs})
   target_include_directories(elips_arith_${_cv} PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
@@ -129,6 +147,7 @@ if(ELIPS_BUILD_TESTS)
   set(_vec_BLS12_381 bls12_381)
   set(_vec_BLS12_461 bls12_461)
   set(_vec_BN_462    bn_462)
+  set(_vec_KSS16     kss16)
 
   # Differential test: the new Montgomery layer against GMP's mpz, on random
   # inputs plus the boundary values that Montgomery code actually gets wrong.
@@ -140,9 +159,26 @@ if(ELIPS_BUILD_TESTS)
     set_tests_properties(fp.diff.${_cv} PROPERTIES TIMEOUT 900)
   endforeach()
 
+  # KSS16 pairing: KAT plus bilinearity, subgroup and ate/Tate agreement.
+  # KSS16 has no Fp2 twist layer, so only the pairing test runs for it.
+  if(KSS16 IN_LIST ELIPS_CURVES)
+    add_executable(kss16_pairing_test test/kss16_pairing_test.c)
+    target_link_libraries(kss16_pairing_test PRIVATE elips_arith_KSS16 GMP::GMP)
+    target_include_directories(kss16_pairing_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    elips_test_warnings(kss16_pairing_test)
+    add_test(NAME pairing.KSS16
+             COMMAND kss16_pairing_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(pairing.KSS16 PROPERTIES TIMEOUT 900)
+  endif()
+
   # The Phase 0 field and curve vectors, from the independent Python oracle.
   # Vector file and compiled curve must match; the runner enforces it.
+  # KSS16 has no kat_runner vector file (its suite is pairing.KSS16 above).
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(kat_runner_${_cv} test/kat_runner.c)
     target_link_libraries(kat_runner_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(kat_runner_${_cv})
@@ -160,8 +196,13 @@ if(ELIPS_BUILD_TESTS)
                    -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/test/kat/bls12_381.vec
                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CorruptCheck.cmake)
 
-  # All three curves, with no second implementation linked in.
+  # All curves, with no second implementation linked in. KSS16 has no
+  # serialize/h2c layer, so those two suites skip it below.  standalone_test
+  # uses the fp12/pairing API, so KSS16 skips it too.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(standalone_${_cv} test/standalone_test.c)
     target_link_libraries(standalone_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(standalone_${_cv})
@@ -169,9 +210,12 @@ if(ELIPS_BUILD_TESTS)
     set_tests_properties(standalone.${_cv} PROPERTIES TIMEOUT 900)
   endforeach()
 
-  # Serialization, randomness and square roots. All three curves; the negative
-  # cases are the point, so this runs everywhere rather than on one curve.
+  # Serialization, randomness and square roots. All BLS/BN curves; KSS16's
+  # prime is 5 mod 8, where fp_sqrt (written for p = 3 mod 4) does not apply.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(serialize_test_${_cv} test/serialize_test.c)
     target_link_libraries(serialize_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(serialize_test_${_cv})
@@ -181,9 +225,13 @@ if(ELIPS_BUILD_TESTS)
 
   # Hash-to-curve. On BLS12-381 these records use RFC 9380's own domain
   # separation tag, so they ARE the specification's published vectors and this
-  # test is what pins interoperability. The other two curves have no registered
-  # suite, so theirs pin agreement with the Python reference.
+  # test is what pins interoperability. The other BLS/BN curves have no
+  # registered suite, so theirs pin agreement with the Python reference.
+  # KSS16 has no hash-to-curve suite.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(h2c_test_${_cv} test/h2c_test.c)
     target_link_libraries(h2c_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(h2c_test_${_cv})
@@ -207,6 +255,9 @@ if(ELIPS_BUILD_TESTS)
   # original audit's defects were exactly that, and no vector file would catch
   # one -- vectors never alias their inputs and outputs.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(edge_test_${_cv} test/edge_test.c)
     target_link_libraries(edge_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(edge_test_${_cv})
@@ -275,6 +326,9 @@ if(ELIPS_BUILD_TESTS)
   # All three curves, including BLS12-381, which had no pairing reference at all
   # while the legacy layer was the reference side (issue #17).
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(pairing_test_${_cv} test/pairing_test.c)
     target_link_libraries(pairing_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(pairing_test_${_cv})
@@ -296,6 +350,9 @@ if(ELIPS_BUILD_TESTS)
   # reason this exists: a test that is too permissive accepts attacker-chosen
   # points of small order while every other test still passes.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()
+    endif()
     add_executable(subgroup_test_${_cv} test/subgroup_test.c)
     target_link_libraries(subgroup_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(subgroup_test_${_cv})
@@ -332,6 +389,9 @@ if(ELIPS_BUILD_TESTS)
   #   ./build/bench_BLS12_381 --reps 15
   #   ./build/bench_BLS12_381 --json > before.json
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()  # bench.c uses the Fp2/GLV API KSS16 does not have
+    endif()
     add_executable(bench_${_cv} bench/bench.c)
     target_link_libraries(bench_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(bench_${_cv})
@@ -339,8 +399,12 @@ if(ELIPS_BUILD_TESTS)
 
   # Group-law properties, built for every curve. The GLV routines differ by family (four
   # dimensions on BLS12 G2, two on BN G2 and on BLS12 G1), so a single-curve
-  # build would leave most of them untested.
+  # build would leave most of them untested. KSS16 has no GLV, but the plain
+  # group-law properties still apply.
   foreach(_cv IN LISTS ELIPS_CURVES)
+    if(_cv STREQUAL "KSS16")
+      continue()  # ec_test.c exercises the GLV/Fp2 API KSS16 does not have
+    endif()
     add_executable(ec_test_${_cv} test/ec_test.c)
     target_link_libraries(ec_test_${_cv} PRIVATE elips_arith_${_cv} GMP::GMP)
     elips_test_warnings(ec_test_${_cv})
@@ -356,7 +420,9 @@ endif()
 # change that breaks a caller breaks the build rather than rotting quietly in a
 # README.
 option(ELIPS_BUILD_EXAMPLES "Build the example programs" ON)
-if(ELIPS_BUILD_EXAMPLES)
+# KSS16 has no Fp2 twist, hash-to-curve or serialization layer, and the
+# examples exercise exactly those, so there is nothing to build for it.
+if(ELIPS_BUILD_EXAMPLES AND NOT ELIPS_CURVE STREQUAL "KSS16")
   set(ELIPS_EXAMPLES pairing hash bls)
   set(_ex_pairing 01_pairing.c)
   set(_ex_hash    02_hash_and_serialize.c)

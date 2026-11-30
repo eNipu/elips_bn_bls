@@ -2540,6 +2540,42 @@ that is the case worth finding.
 
 ---
 
+## KSS16: the original k = 16 curve, as a fourth selectable curve
+
+`ELIPS_CURVE=KSS16` now selects the original Kachisa–Schaefer–Scott curve:
+a 339-bit prime field, `y^2 = x^3 + x`, embedding degree 16, with G2 realised
+directly in E(Fp16) because k = 16 admits no small-parameter twist. The Fp16
+tower (`include/elips/fp16.h`, `src/arith/fp16.c`, `src/arith/fp16_sqrt.c`)
+sits beside the Fp2 one; the KSS16 library swaps fpx/miller/hash out for it
+(`ELIPS_ARITH_SOURCES_KSS16` in CMakeLists.txt), and `elips/pairing.h` includes
+`elips/kss16_pairing.h` transparently on that family. The ate loop runs over
+t − 1; the final exponentiation is (p^16 − 1)/r split as (p^8 − 1) times a
+precomputed hard exponent. All constants in `include/elips/kss16_params.h`
+were verified against an independent Python oracle (`tools/reference/kss16_*.py`,
+`tools/kss16_gen.c`), and `test/kss16_pairing_test.c` pins the KAT
+(`test/kat/pairing_kss16.vec`), bilinearity, subgroup membership and
+ate/Tate agreement. `BILINEARITY.md` (also fed to the Doxygen site) explains
+why the pairing is bilinear and where each fact is proven numerically.
+
+Three things this required beyond the new files:
+
+- `limb_t` in `kss16_params.h` must be `mp_limb_t`, not `uint64_t`: the two
+  are distinct C types on LP64, and the `mpn_*` calls in `fp.c` fail
+  `-Wincompatible-pointer-types` (an error under `-Werror`, which CI sets)
+  otherwise. Same reason `fp_params.h` aliases GMP's type.
+- The GLV ladder instantiation in `src/arith/ec.c` is guarded per family:
+  KSS16 has no GLV, and an unused `static` function fails `-Werror`.
+- The examples are not built for KSS16 (they demonstrate the Fp2 /
+  hash-to-curve / serialization API it does not have), and CI's per-curve
+  install loop now covers KSS16 without running examples for it.
+
+Verified: full suite green on Release and Asan for all four curves (the only
+failure is the known macOS-only `dudect.bn.ep_mul_glv` reading above), zero
+warnings under `-Werror`, and a downstream `find_package(ELiPS)` consumer
+against an installed KSS16 package checks e([k]P, Q) == e(P, Q)^k.
+
+---
+
 # HAND-OFF — next session starts at Phase 6
 
 **Phases 0 to 5b are complete.** Phase 6 (assembly) is next, and §10.10 of the
@@ -2548,7 +2584,8 @@ plan changed its target: read that before starting.
 ## Where things stand
 
 Branch `claude/pairing-crypto-modernize-2faff2`.
-38 CTest targets green on Release (including the three examples), 28 on Asan and
+54 CTest targets on Release (including the three examples; the one failure on
+the macOS runner is the documented BN dudect reading above), 36 on Asan and
 Ubsan (dudect is not registered under sanitizers), zero warnings under
 `-Werror` on gcc and clang. CI sets `-DELIPS_WERROR=ON`, so that is a gate
 rather than a claim.
@@ -2561,6 +2598,7 @@ driven by the Python oracle rather than by a second C implementation.
 | BLS12-381 | `e^3` | 48/96 | RFC 9380 `SSWU_RO_`, **byte-exact** | G2 |
 | BLS12-461 | `e^3` | 58/116 | RFC 9380 `SVDW_RO_`, no registered suite | G2 |
 | BN-462 | `e` exact | 59/118 | RFC 9380 `SVDW_RO_`, no registered suite | none |
+| KSS16 | `e` exact, ate over t−1 | none (G2 lives in E(Fp16)) | none | none |
 
 For BLS12-381 the generators, the point encodings and the hash-to-curve outputs
 are all pinned against published values. The other two curves have no standard,

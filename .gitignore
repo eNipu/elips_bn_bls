@@ -34,3 +34,6 @@ Doxyfile.ci
 # Editor and IDE settings are personal, not repository content.
 .vscode/
 .idea/
+compile_commands.json
+.clangd
+.cache/

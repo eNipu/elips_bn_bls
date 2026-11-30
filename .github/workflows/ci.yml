@@ -219,17 +219,22 @@ jobs:
       # matrix above only ever exercises the default curve.
       - name: Every curve selection configures, installs and runs its examples
         run: |
-          for cv in BLS12_381 BLS12_461 BN_462; do
+          for cv in BLS12_381 BLS12_461 BN_462 KSS16; do
             echo "::group::$cv"
             cmake -B "/tmp/b-$cv" -DCMAKE_BUILD_TYPE=Release -DELIPS_BUILD_TESTS=OFF \
                   -DELIPS_WERROR=ON -DELIPS_CURVE="$cv" \
                   -DCMAKE_INSTALL_PREFIX="/tmp/p-$cv"
             cmake --build "/tmp/b-$cv" -j
             cmake --install "/tmp/b-$cv"
-            for ex in pairing hash bls; do
-              "/tmp/b-$cv/examples/elips_example_$ex" > /dev/null \
-                || { echo "::error::example $ex failed on $cv"; exit 1; }
-            done
+            # KSS16 has no Fp2 twist / hash-to-curve / serialization layer,
+            # and the examples demonstrate exactly those, so CMake does not
+            # build them for it.
+            if [ "$cv" != "KSS16" ]; then
+              for ex in pairing hash bls; do
+                "/tmp/b-$cv/examples/elips_example_$ex" > /dev/null \
+                  || { echo "::error::example $ex failed on $cv"; exit 1; }
+              done
+            fi
             echo "::endgroup::"
           done
 

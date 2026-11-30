@@ -36,16 +36,31 @@ compile-time constant for the loops to unroll. Pick it with `ELIPS_CURVE`:
 cmake -B build -DELIPS_CURVE=BLS12_381    # default, and the only standardised one
 cmake -B build -DELIPS_CURVE=BLS12_461
 cmake -B build -DELIPS_CURVE=BN_462
+cmake -B build -DELIPS_CURVE=KSS16        # original KSS16 (k = 16, y^2 = x^3 + x)
 ```
 
 That choice decides which library is installed and what
 `find_package(ELiPS)` hands back as `ELiPS::arith`; `ELiPS_CURVE` is set in the
 package config so a consumer can read it back. The test suite always builds all
-three regardless, because the vectors have to cover all three.
+curves regardless, because the vectors have to cover all of them.
 
 **Use BLS12-381 unless you have a reason not to.** It is the curve with a
 specification, so it is the one whose generators, encodings and hash-to-curve
 outputs match other implementations byte for byte.
+
+### KSS16
+
+`ELIPS_CURVE=KSS16` selects the original Kachisa–Schaefer–Scott curve with
+embedding degree 16: a 339-bit prime field, curve **y² = x³ + x**, and G2
+realised directly in E(Fp16) (there is no small-parameter twist at k = 16).
+The pairing API is `kss16_pairing` / `kss16_tate_pairing` in
+`include/elips/kss16_pairing.h`, with the Fp16 tower in `include/elips/fp16.h`;
+`elips/pairing.h` includes it transparently. The ate loop runs over t − 1 and
+the final exponentiation is (p¹⁶ − 1)/r, split as (p⁸ − 1) times a
+precomputed hard exponent. All curve constants live in
+`include/elips/kss16_params.h` and were verified against an independent
+Python oracle. See [`BILINEARITY.md`](BILINEARITY.md) for why the
+pairing is bilinear and how the tests prove it numerically on every curve.
 
 ## Test
 
@@ -53,11 +68,16 @@ outputs match other implementations byte for byte.
 ctest --test-dir build --output-on-failure
 ```
 
-The suite runs known-answer vectors for BN-462, BLS12-461 and BLS12-381
+The suite runs known-answer vectors for BN-462, BLS12-461, BLS12-381 and KSS16
 (field, curve, pairing and RFC 9380 hash-to-curve), property tests including
 subgroup order checks, edge cases and aliasing contracts, timing-leakage tests
 with a negative control, the three examples, and negative controls that confirm
-the vector runners actually detect corrupted input.
+the vector runners actually detect corrupted input. Bilinearity itself is
+tested explicitly on every curve — e([a]P, Q) == e(P,Q)^a, e(P, [b]Q) ==
+e(P,Q)^b, e([a]P, [b]Q) == e(P,Q)^(ab), e(P1+P2, Q) == e(P1,Q)·e(P2,Q),
+e^r == 1 and e(G1,G2) != 1 — see `test/edge_test.c` (BLS12/BN) and
+`test/kss16_pairing_test.c` (KSS16), and
+[`BILINEARITY.md`](BILINEARITY.md) for the mathematical explanation.
 
 `-DELIPS_WERROR=ON` turns warnings into errors. CI sets it, so a warning cannot
 reach the branch; it is off by default so a contributor is not blocked by
