@@ -5,7 +5,7 @@
 cryptographic result has not been established.
 
 - Analysis: 2026-09-08 to 2026-09-09.
-- Repository: `/Users/lamda/Documents/GitHub/elips_bn_bls`.
+- Repository: this repository (see `tools/research/pairing/`).
 - Revision: `5c241fcc590b4381b9fcc35742e993b5907d900f`.
 - Production repository files: unchanged.
 - Prototype: [experiment.c](experiment.c).

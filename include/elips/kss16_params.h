@@ -37,12 +37,10 @@ _Static_assert(sizeof(limb_t) == 8, "these parameters are generated for 64-bit l
 #define FP_LIMBS           6
 #define FP_BITS            339
 #define FP_MONT_N0         UINT64_C(0x1e36987c293f963b)
-/* KSS16 is the j = 1728 curve y^2 = x^3 + x over Fp (a = 1, b = 0), the same
- * curve the reference implementation /tmp/pairingma128 uses (its params.c
- * finds a_x = 1: with p = c^2 + d^2, c = 1 (mod 4), the trace of
- * y^2 = x^3 + x is +2c = t, so r | #E(Fp)).  The library's group-law
- * template is written for y^2 = x^3 + a x + b, so here ELIPS_CURVE_A = 1
- * and ELIPS_CURVE_B = 0. */
+/* KSS16 is the j = 1728 curve y^2 = x^3 + x over Fp (a = 1, b = 0).  With
+ * p = c^2 + d^2, c = 1 (mod 4), the trace of y^2 = x^3 + x is +2c = t,
+ * so r | #E(Fp).  The library's group-law template is written for
+ * y^2 = x^3 + a x + b, so here ELIPS_CURVE_A = 1 and ELIPS_CURVE_B = 0. */
 #define ELIPS_CURVE_B_SIGN (1)
 #define ELIPS_CURVE_B      0
 #define ELIPS_CURVE_A      1
