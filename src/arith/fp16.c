@@ -2,23 +2,208 @@
  * Fp16 = Fp[w]/(w^16 - 2) arithmetic for the KSS16 curve.
  * See include/elips/fp16.h.
  *
- * Multiplication is schoolbook over the 16 coefficients with the reduction
- * w^16 = 2 folded in at the end: the 31-coefficient product is accumulated
- * into 31 fp_t of scratch, then the top 15 are multiplied by 2 and added into
- * the low 16.  The accumulation is done coefficient-wise (outer loop over the
- * running sum, inner over the operands) rather than as 256 separate fp_mul
- * into slots, because fp_mul does not accumulate: t[k] += a[i]*b[j] needs a
- * mul followed by an add, so the product terms are collected into a temporary
- * and added.  The cost is 256 fp muls + 255 fp adds + the linear reduction.
+ * Tower structure
+ * ---------------
+ * Elements remain stored in the flat monomial basis 1, w, w^2, ..., w^15, so
+ * every caller and KAT vector sees the defining polynomial Fp[w]/(w^16 - 2)
+ * directly.  Internally, multiplication, squaring, norm and inversion evaluate
+ * Fp16 as the 4-level quadratic tower
+ *
+ *     Fp -> Fp2  = Fp[u]/(u^2 - 2)     (u = w^8)
+ *        -> Fp4  = Fp2[v]/(v^2 - u)    (v = w^4)
+ *        -> Fp8  = Fp4[z]/(z^2 - v)    (z = w^2)
+ *        -> Fp16 = Fp8[w]/(w^2 - z)
+ *
+ * Writing an exponent k in binary as b0 + 2*b1 + 4*b2 + 8*b3 gives
+ * w^k = w^b0 * z^b1 * v^b2 * u^b3, so moving between the flat basis and the
+ * contiguous tower layout is purely the 4-bit bit-reversal permutation
+ * TOWER_IDX -- zero field multiplications, zero additions.
+ *
+ * Operation counts (Fp multiplications):
+ *   - fp16_mul      : 3^4 = 81   (was 271 in flat schoolbook: 3.35x fewer)
+ *   - fp16_sqr      : 3^3 * 2 = 54 (2-mul Chung-Hasan at Fp2, 3-sqr Karatsuba
+ *                                  above: 5.02x fewer than schoolbook)
+ *   - fp16_norm_fp2 : 36 + 12 + 4 = 52
+ *   - fp16_inv      : 134 + 1 fp_inv (tower conjugate-norm descent: >20x fewer)
  *
  * Frobenius: p = 16q + 13, so w^p = 2^q w^13 and w^(ip) = G[i] w^((13i) mod 16)
  * with G[i] = 2^(iq + (13i)//16) mod p, precomputed in Montgomery form in
- * kss16_params.h (ELIPS_FRO_G).  Because Fp coefficients are fixed by the
- * Frobenius, applying it to a general element is 16 fp muls, one per
- * coefficient, plus a permutation of the coefficients -- no exponentiation.
+ * kss16_params.h (ELIPS_FRO_G).
  */
 #include "elips/fp16.h"
 #include <string.h>
+
+/* 4-bit bit-reversal mapping tower leaves to flat w^k exponents. */
+static const unsigned char TOWER_IDX[16] = {
+    0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15
+};
+
+static inline void to_tower(fp_t dst[16], const fp16_t src)
+{
+    for (int i = 0; i < 16; i++) fp_copy(dst[i], src[TOWER_IDX[i]]);
+}
+
+static inline void from_tower(fp16_t dst, const fp_t src[16])
+{
+    for (int i = 0; i < 16; i++) fp_copy(dst[TOWER_IDX[i]], src[i]);
+}
+
+/* --- Level 1: Fp2 = Fp[u]/(u^2 - 2) -------------------------------------- */
+
+static inline void t2_add(fp_t *r, const fp_t *a, const fp_t *b)
+{
+    fp_add(r[0], a[0], b[0]);
+    fp_add(r[1], a[1], b[1]);
+}
+
+static inline void t2_sub(fp_t *r, const fp_t *a, const fp_t *b)
+{
+    fp_sub(r[0], a[0], b[0]);
+    fp_sub(r[1], a[1], b[1]);
+}
+
+static inline void t2_neg(fp_t *r, const fp_t *a)
+{
+    fp_neg(r[0], a[0]);
+    fp_neg(r[1], a[1]);
+}
+
+/* (a0 + a1 u) * u = 2 a1 + a0 u. */
+static inline void t2_mul_xi(fp_t *r, const fp_t *a)
+{
+    fp_t a0, two_a1;
+    fp_copy(a0, a[0]);
+    fp_add(two_a1, a[1], a[1]);
+    fp_copy(r[0], two_a1);
+    fp_copy(r[1], a0);
+}
+
+/* Karatsuba: 3 fp_mul. */
+static inline void t2_mul(fp_t *r, const fp_t *a, const fp_t *b)
+{
+    fp_t m0, m1, s0, s1, m2, two_m1;
+    fp_mul(m0, a[0], b[0]);
+    fp_mul(m1, a[1], b[1]);
+    fp_add(s0, a[0], a[1]);
+    fp_add(s1, b[0], b[1]);
+    fp_mul(m2, s0, s1);
+    fp_add(two_m1, m1, m1);
+    fp_add(r[0], m0, two_m1);
+    fp_sub(m2, m2, m0);
+    fp_sub(r[1], m2, m1);
+}
+
+/* Chung-Hasan squaring for u^2 = 2:
+ *   m0 = a0 * a1
+ *   m1 = (a0 + a1)(a0 + 2 a1) = a0^2 + 3 a0 a1 + 2 a1^2
+ *   c0 = m1 - 3 m0 = a0^2 + 2 a1^2,  c1 = 2 m0.  2 fp_mul. */
+static inline void t2_sqr(fp_t *r, const fp_t *a)
+{
+    fp_t m0, s0, s1, m1, two_m0, three_m0;
+    fp_mul(m0, a[0], a[1]);
+    fp_add(s0, a[0], a[1]);
+    fp_add(s1, s0, a[1]);
+    fp_mul(m1, s0, s1);
+    fp_add(two_m0, m0, m0);
+    fp_add(three_m0, two_m0, m0);
+    fp_sub(r[0], m1, three_m0);
+    fp_copy(r[1], two_m0);
+}
+
+/* (a0 + a1 u)^-1 = (a0 - a1 u) / (a0^2 - 2 a1^2).  4 fp_mul + 1 fp_inv. */
+static inline void t2_inv(fp_t *r, const fp_t *a)
+{
+    fp_t s0, s1, two_s1, den, di, c0, c1;
+    fp_sqr(s0, a[0]);
+    fp_sqr(s1, a[1]);
+    fp_add(two_s1, s1, s1);
+    fp_sub(den, s0, two_s1);
+    fp_inv(di, den);
+    fp_mul(c0, a[0], di);
+    fp_mul(c1, a[1], di);
+    fp_copy(r[0], c0);
+    fp_neg(r[1], c1);
+}
+
+/* --- Levels 2..4: K[X]/(X^2 - xi) over Fp2 (4), Fp4 (8), Fp8 (16) -------- */
+
+#define DEFINE_QUAD_SUB(PFX, SUB, H)                                          \
+static inline void PFX##_add(fp_t *r, const fp_t *a, const fp_t *b)           \
+{                                                                             \
+    SUB##_add(r, a, b);                                                       \
+    SUB##_add(r + (H), a + (H), b + (H));                                     \
+}                                                                             \
+static inline void PFX##_sub(fp_t *r, const fp_t *a, const fp_t *b)           \
+{                                                                             \
+    SUB##_sub(r, a, b);                                                       \
+    SUB##_sub(r + (H), a + (H), b + (H));                                     \
+}                                                                             \
+static inline void PFX##_neg(fp_t *r, const fp_t *a)                          \
+{                                                                             \
+    SUB##_neg(r, a);                                                          \
+    SUB##_neg(r + (H), a + (H));                                              \
+}                                                                             \
+static inline void PFX##_mul_xi(fp_t *r, const fp_t *a)                       \
+{                                                                             \
+    fp_t lo[H], hi[H];                                                        \
+    SUB##_mul_xi(lo, a + (H));                                                \
+    for (int i = 0; i < (H); i++) fp_copy(hi[i], a[i]);                       \
+    for (int i = 0; i < (H); i++) fp_copy(r[i], lo[i]);                       \
+    for (int i = 0; i < (H); i++) fp_copy(r[(H) + i], hi[i]);                 \
+}
+
+#define DEFINE_QUAD_CORE(PFX, SUB, H)                                         \
+static inline void PFX##_mul(fp_t *r, const fp_t *a, const fp_t *b)           \
+{                                                                             \
+    fp_t m0[H], m1[H], s0[H], s1[H], m2[H], t[H];                             \
+    SUB##_mul(m0, a, b);                                                      \
+    SUB##_mul(m1, a + (H), b + (H));                                          \
+    SUB##_add(s0, a, a + (H));                                                \
+    SUB##_add(s1, b, b + (H));                                                \
+    SUB##_mul(m2, s0, s1);                                                    \
+    SUB##_mul_xi(t, m1);                                                      \
+    SUB##_add(r, m0, t);                                                      \
+    SUB##_sub(m2, m2, m0);                                                    \
+    SUB##_sub(r + (H), m2, m1);                                               \
+}                                                                             \
+static inline void PFX##_sqr(fp_t *r, const fp_t *a)                          \
+{                                                                             \
+    fp_t s0[H], s1[H], sum[H], s2[H], t[H];                                   \
+    SUB##_sqr(s0, a);                                                         \
+    SUB##_sqr(s1, a + (H));                                                   \
+    SUB##_add(sum, a, a + (H));                                               \
+    SUB##_sqr(s2, sum);                                                       \
+    SUB##_mul_xi(t, s1);                                                      \
+    SUB##_add(r, s0, t);                                                      \
+    SUB##_sub(s2, s2, s0);                                                    \
+    SUB##_sub(r + (H), s2, s1);                                               \
+}                                                                             \
+static inline void PFX##_norm(fp_t *r, const fp_t *a)                         \
+{                                                                             \
+    fp_t s0[H], s1[H], t[H];                                                  \
+    SUB##_sqr(s0, a);                                                         \
+    SUB##_sqr(s1, a + (H));                                                   \
+    SUB##_mul_xi(t, s1);                                                      \
+    SUB##_sub(r, s0, t);                                                      \
+}                                                                             \
+static inline void PFX##_inv(fp_t *r, const fp_t *a)                          \
+{                                                                             \
+    fp_t den[H], di[H], c0[H], c1[H];                                         \
+    PFX##_norm(den, a);                                                       \
+    SUB##_inv(di, den);                                                       \
+    SUB##_mul(c0, a, di);                                                     \
+    SUB##_mul(c1, a + (H), di);                                               \
+    for (int i = 0; i < (H); i++) fp_copy(r[i], c0[i]);                       \
+    SUB##_neg(r + (H), c1);                                                   \
+}
+
+DEFINE_QUAD_SUB(t4,  t2, 2)
+DEFINE_QUAD_CORE(t4, t2, 2)
+DEFINE_QUAD_SUB(t8,  t4, 4)
+DEFINE_QUAD_CORE(t8, t4, 4)
+DEFINE_QUAD_CORE(t16, t8, 8)
+
+/* --- public Fp16 API ------------------------------------------------------ */
 
 void fp16_set_zero(fp16_t r)
 {
@@ -53,33 +238,19 @@ void fp16_neg(fp16_t r, const fp16_t a)
 
 void fp16_mul(fp16_t r, const fp16_t a, const fp16_t b)
 {
-    fp_t t[31], p;
-    memset(t, 0, sizeof t);
-
-    for (int i = 0; i < 16; i++) {
-        for (int j = 0; j < 16; j++) {
-            fp_mul(p, a[i], b[j]);
-            fp_add(t[i + j], t[i + j], p);
-        }
-    }
-    /* Fold w^k = 2 w^(k-16) for k = 30 down to 16. */
-    fp_t two;
-    fp_set_zero(two);
-    two[0] = 2;
-    fp_mul(two, two, FP_R2);            /* 2 in Montgomery form: raw limb * R^2, one REDC */
-    for (int k = 30; k >= 16; k--) {
-        fp_mul(p, t[k], two);
-        fp_add(t[k - 16], t[k - 16], p);
-        fp_set_zero(t[k]);
-    }
-    for (int i = 0; i < 16; i++) fp_copy(r[i], t[i]);
+    fp_t ta[16], tb[16], tr[16];
+    to_tower(ta, a);
+    to_tower(tb, b);
+    t16_mul(tr, ta, tb);
+    from_tower(r, tr);
 }
 
 void fp16_sqr(fp16_t r, const fp16_t a)
 {
-    /* A dedicated squaring would save the 120 off-diagonal products that
-     * appear twice; deferred with fp_sqr, same reasoning. */
-    fp16_mul(r, a, a);
+    fp_t ta[16], tr[16];
+    to_tower(ta, a);
+    t16_sqr(tr, ta);
+    from_tower(r, tr);
 }
 
 void fp16_mul_fp(fp16_t r, const fp16_t a, const fp_t s)
@@ -136,26 +307,17 @@ void fp16_frobenius8(fp16_t r, const fp16_t a)
         fp_mul(r[i], a[i], ELIPS_FRO8_G[i]);
 }
 
+/* N_{Fp16/Fp2}(a) = prod_{j=0..7} a^(p^(2j)) in Fp2 = Fp[w^8], evaluated by
+ * transitive tower norm Fp16 -> Fp8 -> Fp4 -> Fp2 (52 fp_mul). */
 void fp16_norm_fp2(fp16_f2_t r, const fp16_t a)
 {
-    /* N(a) = a^(1 + p^2 + ... + p^14) lies in Fp2 = Fp[w^8].
-     *
-     * Write 1 + p^2 + ... + p^14 = (1 + p^2 + p^4 + p^6)(1 + p^8), so with
-     * B = a * fro2(a) * fro4(a) * fro6(a) we get N(a) = B * fro8(B): four
-     * Frobenius applications and four fp16 muls, and the product lands in
-     * Fp2 (coefficients outside {0,8} cancel exactly). */
-    fp16_t b, f;
-    fp16_copy(b, a);
-    fp16_copy(f, a);
-    for (int j = 1; j < 4; j++) {
-        fp16_frobenius2(f, f);
-        fp16_mul(b, b, f);
-    }
-    fp16_t b8;
-    fp16_frobenius8(b8, b);
-    fp16_mul(b, b, b8);
-    fp_copy(r[0], b[0]);
-    fp_copy(r[1], b[8]);
+    fp_t ta[16], n8[8], n4[4], n2[2];
+    to_tower(ta, a);
+    t16_norm(n8, ta);
+    t8_norm(n4, n8);
+    t4_norm(n2, n4);
+    fp_copy(r[0], n2[0]);
+    fp_copy(r[1], n2[1]);
 }
 
 void fp16_inv(fp16_t r, const fp16_t a)
@@ -164,49 +326,10 @@ void fp16_inv(fp16_t r, const fp16_t a)
         fp16_set_zero(r);
         return;
     }
-    /* a^-1 = cofactor * N(a)^-1 where cofactor = prod_{j=1..7} fro^{2j}(a)
-     * and N(a) is the Fp16/Fp2 norm.  N(a)^-1 for c0 + c1 u (u = w^8,
-     * u^2 = 2) is (c0 - c1 u)/(c0^2 - 2 c1^2), an Fp2 element, so the final
-     * step is one sparse fp16 multiply by n0 + n1 w^8:
-     *
-     *   r[k] = cof[k]*n0 + cof[k-8]*n1 (k >= 8)  +  2*cof[k+8]*n1 (k < 8)
-     *
-     * the factor 2 coming from w^16 = 2 when the w^8 term wraps. */
-    fp16_f2_t n;
-    fp16_norm_fp2(n, a);
-
-    fp_t c0, c1, den, deninv, t, two;
-    fp_copy(c0, n[0]);
-    fp_copy(c1, n[1]);
-    fp_set_zero(two);
-    two[0] = 2;
-    fp_mul(two, two, FP_R2);            /* 2 in Montgomery form */
-    fp_sqr(t, c1);
-    fp_t c1sq;
-    fp_mul(c1sq, t, two);              /* 2 c1^2 */
-    fp_sqr(t, c0);
-    fp_sub(den, t, c1sq);              /* c0^2 - 2 c1^2 */
-    fp_inv(deninv, den);
-
-    fp_t n0, n1;
-    fp_mul(n0, c0, deninv);
-    fp_mul(n1, c1, deninv);
-    fp_neg(n1, n1);
-
-    fp16_t cof, f;
-    fp16_frobenius2(f, a);
-    fp16_copy(cof, f);
-    for (int j = 2; j < 8; j++) {
-        fp16_frobenius2(f, f);
-        fp16_mul(cof, cof, f);
-    }
-    for (int k = 0; k < 16; k++) {
-        fp_mul(r[k], cof[k], n0);
-        fp_t u;
-        if (k >= 8)      fp_mul(u, cof[k - 8], n1);
-        else             fp_mul(u, cof[k + 8], n1), fp_mul(u, u, two);
-        fp_add(r[k], r[k], u);
-    }
+    fp_t ta[16], tr[16];
+    to_tower(ta, a);
+    t16_inv(tr, ta);
+    from_tower(r, tr);
 }
 
 void fp16_exp(fp16_t r, const fp16_t a, const limb_t *e, int ebits)
@@ -222,16 +345,23 @@ void fp16_exp(fp16_t r, const fp16_t a, const limb_t *e, int ebits)
     fp16_copy(r, acc);
 }
 
+/* Multiply in Fp[w]/(w^16 - 2) by PSI_X = w^2: w^14 -> 2, w^15 -> 2 w. */
 void fp16_mul_psi_x(fp16_t r, const fp16_t a)
 {
     fp16_t t;
-    for (int i = 0; i < 16; i++) fp_mul(t[i], a[i], PSI_X[i]);
+    fp_add(t[0], a[14], a[14]);
+    fp_add(t[1], a[15], a[15]);
+    for (int i = 2; i < 16; i++) fp_copy(t[i], a[i - 2]);
     fp16_copy(r, t);
 }
 
+/* Multiply in Fp[w]/(w^16 - 2) by PSI_Y = w^3: w^(13+k) -> 2 w^k. */
 void fp16_mul_psi_y(fp16_t r, const fp16_t a)
 {
     fp16_t t;
-    for (int i = 0; i < 16; i++) fp_mul(t[i], a[i], PSI_Y[i]);
+    fp_add(t[0], a[13], a[13]);
+    fp_add(t[1], a[14], a[14]);
+    fp_add(t[2], a[15], a[15]);
+    for (int i = 3; i < 16; i++) fp_copy(t[i], a[i - 3]);
     fp16_copy(r, t);
 }

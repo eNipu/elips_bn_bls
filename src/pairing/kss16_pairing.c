@@ -266,14 +266,59 @@ static void miller_step_dbl(fp16_t f, fp16_t Rx, fp16_t Ry,
     fp16_copy(Ry, ny);
 }
 
-static void miller_step_add(fp16_t f, fp16_t Rx, fp16_t Ry,
-                            const fp16_t qx, const fp16_t qy,
-                            const fp16_t px, const fp16_t py,
-                            fp16_t nx, fp16_t ny)
+static int miller_step_add(fp16_t f, fp16_t Rx, fp16_t Ry,
+                           const fp16_t qx, const fp16_t qy,
+                           const fp16_t px, const fp16_t py,
+                           fp16_t nx, fp16_t ny)
 {
-    fp16_t dx, dy, lam;
+    fp16_t dx, dy, lam, l, v, t;
     fp16_sub(dx, qx, Rx);
     fp16_sub(dy, qy, Ry);
+
+    if (fp16_is_zero(dx)) {
+        if (fp16_is_zero(dy)) {
+            /* R == Q: tangent step without squaring f. */
+            fp16_t x2, num, den, a16;
+            fp16_sqr(x2, Rx);
+            fp16_add(num, x2, x2);
+            fp16_add(num, num, x2);
+            ep16_a(a16);
+            fp16_add(num, num, a16);
+            fp16_add(den, Ry, Ry);
+            if (fp16_is_zero(den)) {
+                fp16_sub(l, px, Rx);
+                fp16_mul(f, f, l);
+                return 1;                            /* 2R = O */
+            }
+            fp16_inv(lam, den);
+            fp16_mul(lam, lam, num);
+            fp16_sqr(nx, lam);
+            fp16_sub(nx, nx, Rx);
+            fp16_sub(nx, nx, Rx);
+            fp16_sub(ny, Rx, nx);
+            fp16_mul(ny, ny, lam);
+            fp16_sub(ny, ny, Ry);
+            fp16_sub(l, py, Ry);
+            fp16_sub(t, px, Rx);
+            fp16_mul(t, t, lam);
+            fp16_sub(l, l, t);
+            fp16_sub(v, px, nx);
+            fp16_mul(f, f, l);
+            fp16_inv(t, v);
+            fp16_mul(f, f, t);
+            fp16_copy(Rx, nx);
+            fp16_copy(Ry, ny);
+            return 0;
+        }
+        /* R == -Q (always reached on the final bit of m = r in the Tate
+         * pairing, where [r-1]P = -P and (-P) + P = O): the function with
+         * divisor (-Q) + (Q) - 2(O) is the vertical line x_eval - x_Q, with
+         * denominator v_O = 1. */
+        fp16_sub(l, px, qx);
+        fp16_mul(f, f, l);
+        return 1;                                    /* R + Q = O */
+    }
+
     fp16_inv(lam, dx);
     fp16_mul(lam, lam, dy);
 
@@ -284,7 +329,6 @@ static void miller_step_add(fp16_t f, fp16_t Rx, fp16_t Ry,
     fp16_mul(ny, ny, lam);
     fp16_sub(ny, ny, Ry);
 
-    fp16_t l, v, t;
     fp16_sub(l, py, Ry);
     fp16_sub(t, px, Rx);
     fp16_mul(t, t, lam);
@@ -297,6 +341,7 @@ static void miller_step_add(fp16_t f, fp16_t Rx, fp16_t Ry,
 
     fp16_copy(Rx, nx);
     fp16_copy(Ry, ny);
+    return 0;
 }
 
 /* Generic Miller: f_{m, Q}(P), Q affine in E(Fp16), P affine (Fp-lifted),
@@ -309,14 +354,26 @@ static void miller_generic(fp16_t f, const fp16_t qx, const fp16_t qy,
     while (((m[top >> 6] >> (top & 63)) & 1) == 0) top--;
 
     fp16_t Rx, Ry, nx, ny;
+    int r_inf = 0;
     fp16_copy(Rx, qx);
     fp16_copy(Ry, qy);
     fp16_set_one(f);
 
     for (int i = top - 1; i >= 0; i--) {
-        miller_step_dbl(f, Rx, Ry, px, py, nx, ny);
-        if ((m[i >> 6] >> (i & 63)) & 1)
-            miller_step_add(f, Rx, Ry, qx, qy, px, py, nx, ny);
+        if (r_inf) {
+            fp16_sqr(f, f);
+        } else {
+            miller_step_dbl(f, Rx, Ry, px, py, nx, ny);
+        }
+        if ((m[i >> 6] >> (i & 63)) & 1) {
+            if (r_inf) {
+                fp16_copy(Rx, qx);
+                fp16_copy(Ry, qy);
+                r_inf = 0;
+            } else {
+                r_inf = miller_step_add(f, Rx, Ry, qx, qy, px, py, nx, ny);
+            }
+        }
     }
 }
 
@@ -400,9 +457,12 @@ int kss16_pairing(fp16_t out, const ep_t *P, const ep16_t *Q)
      * are valid.  P in E(Fp)[r]: [r]P = O (the G1 cofactor is (p+1-t)/r,
      * so there is no cheap endomorphism test on G1; the ladder is the check). */
     if (!ep_on_curve(P)) { fp16_set_one(out); return 0; }
+    if (!ep_on_curve(P)) { fp16_set_one(out); return 0; }
     ep_t rP;
     ep_mul(&rP, P, ELIPS_ORDER, ELIPS_ORDER_BITS);
     if (!ep_is_infinity(&rP)) { fp16_set_one(out); return 0; }
+    if (!ep16_on_curve(Q)) { fp16_set_one(out); return 0; }
+    if (!kss16_g2_in_subgroup(Q)) { fp16_set_one(out); return 0; }
     if (!ep16_on_curve(Q)) { fp16_set_one(out); return 0; }
     if (!kss16_g2_in_subgroup(Q)) { fp16_set_one(out); return 0; }
 
@@ -425,9 +485,12 @@ int kss16_tate_pairing(fp16_t out, const ep_t *P, const ep16_t *Q)
         fp16_set_one(out);
         return 0;
     }
+    if (!ep_on_curve(P)) { fp16_set_one(out); return 0; }
     ep_t rP;
     ep_mul(&rP, P, ELIPS_ORDER, ELIPS_ORDER_BITS);
     if (!ep_is_infinity(&rP)) { fp16_set_one(out); return 0; }
+    if (!ep16_on_curve(Q)) { fp16_set_one(out); return 0; }
+    if (!kss16_g2_in_subgroup(Q)) { fp16_set_one(out); return 0; }
 
     ep16_t Pe;
     ep16_from_ep(&Pe, P);

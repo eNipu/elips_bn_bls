@@ -1,10 +1,18 @@
 /*
  * Fp16 = Fp[w]/(w^16 - 2) for the KSS16 curve (ELIPS_CURVE_KSS16 only).
  *
- * The tower is flat: an fp16_t is sixteen contiguous fp_t coefficients of
- * 1, w, ..., w^15, with w^16 = 2.  The subfield Fp2 = Fp[w^8] = Fp[u]/(u^2-2)
- * is the coefficients at even positions 8 apart -- c[0] + c[8] u -- and the
- * p^2 Frobenius fixes it, which is what makes Fp16/Fp2 inversion cheap.
+ * Storage is flat: an fp16_t is sixteen contiguous fp_t coefficients of
+ * 1, w, ..., w^15, with w^16 = 2.  Multiplication, squaring, norm and
+ * inversion evaluate it through the 4-level quadratic Karatsuba tower
+ *
+ *   Fp -> Fp2 = Fp[u]/(u^2 - 2)    (u = w^8)
+ *      -> Fp4 = Fp2[v]/(v^2 - u)   (v = w^4)
+ *      -> Fp8 = Fp4[z]/(z^2 - v)   (z = w^2)
+ *      -> Fp16 = Fp8[w]/(w^2 - z)
+ *
+ * which maps to the flat basis by 4-bit index bit-reversal (0 basis-change
+ * multiplications; 81 fp_mul for fp16_mul, 54 for fp16_sqr, 134 + 1 fp_inv
+ * for fp16_inv).
  *
  * Every routine tolerates aliasing of output with input.
  *
@@ -51,18 +59,16 @@ void fp16_frobenius2(fp16_t r, const fp16_t a);
 /* The p^8 Frobenius: r[i] = a[i] * ELIPS_FRO8_G[i] (p^8 = 1 mod 16). */
 void fp16_frobenius8(fp16_t r, const fp16_t a);
 
-/* Inversion via the Fp16/Fp2 norm:  a^-1 = fro2(a) * fro4(a) * fro8(a) *
- * a^(p^2-1 ... ) -- concretely prod_{j=1..7} fro^{2j}(a) is the norm into
- * Fp2, then one Fp2 inversion.  One fp16 exponentiation is avoided entirely:
- * the norm product is 7 Frobenius applications and 6 fp16 multiplies, and
- * the Fp2 inversion is 2 fp muls + 1 fp inv. */
+/* Tower conjugate-norm inversion descending Fp16 -> Fp8 -> Fp4 -> Fp2 -> Fp
+ * (134 fp_mul + 1 fp_inv).  Returns zero when a is zero. */
 void fp16_inv(fp16_t r, const fp16_t a);
 
 /* r = a^e, e little-endian limbs of ebits bits.  Public exponent only. */
 void fp16_exp(fp16_t r, const fp16_t a, const limb_t *e, int ebits);
 
-/* Multiply by the twist-embedding constants PSI_X / PSI_Y from
- * kss16_params.h (w^-4 and w^-6). */
+/* Multiply in Fp16 by the quartic-twist embedding constants PSI_X = w^2 and
+ * PSI_Y = w^3 from kss16_params.h, mapping E'(Fp4): y^2 = x^3 + v^-1 x
+ * (v = w^4) into E(Fp16): Y^2 = X^3 + X via psi(x, y) = (x w^2, y w^3). */
 void fp16_mul_psi_x(fp16_t r, const fp16_t a);
 void fp16_mul_psi_y(fp16_t r, const fp16_t a);
 

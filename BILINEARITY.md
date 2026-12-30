@@ -14,10 +14,10 @@ The library ships four pairing-friendly curves:
 | KSS16  | Fp (339 bit) | 16          | y² = x³ + x (a = 1)   | μ_r ⊂ Fp¹⁶    |
 
 BLS12 and BN realise G2 on a sextic twist E′(Fp2). KSS16 has no sextic twist
-(6 ∤ 16), but 16/4 = 4, so it has the quartic twist E′: y² = x³ + u x over
-Fp² (u = w⁸, u² = 2), embedded into E(Fp16) by ψ(x, y) = (x·w⁻⁴, y·w⁻⁶); G2
-is generated on E′(Fp2) and stored in E(Fp16) as ker(π − [p]), and the
-pairing lands in μ_r ⊂ Fp16*.
+(6 ∤ 16), but 16/4 = 4, so its quartic twist lives over Fp⁴ = Fp[v]/(v⁴ − 2)
+(v = w⁴): E′: y² = x³ + v⁻¹ x (v⁻¹ = ½ v³) embeds into E(Fp16) by
+ψ(x, y) = (x·w², y·w³) onto G2 = ker(π − [p]) ⊂ E(Fp16)[r], where G2 points
+are stored, and the pairing lands in μ_r ⊂ Fp16*.
 
 ---
 
@@ -159,7 +159,7 @@ fails (`pairing.detects_corruption`), so the oracle can actually fail.
 | final exponentiation | `pairing_final_exp_fast` ((p¹²−1)/r) | `kss16_final_exp` ((p¹⁶−1)/r = (p⁸−1)·hard) |
 | G2 group law | `ep2_*` on the sextic twist E′(Fp2) | `ep16_*` directly on E(Fp16), y² = x³ + x |
 | G2 subgroup check | `ep2_in_subgroup` (endomorphism) | `kss16_g2_in_subgroup` (π(Q) = [p]Q and [r]Q = O) |
-| Fp^k arithmetic | `src/arith/fpx.c` (Fp2/Fp6/Fp12 tower) | `src/arith/fp16.c` + `src/arith/fp16_sqrt.c` (flat Fp[w]/(w¹⁶−2)) |
+| Fp^k arithmetic | `src/arith/fpx.c` (Fp2/Fp6/Fp12 tower) | `src/arith/fp16.c` + `src/arith/fp16_sqrt.c` (4-level Karatsuba tower over Fp[w]/(w¹⁶−2)) |
 
 ## 5. KSS16 in one paragraph
 

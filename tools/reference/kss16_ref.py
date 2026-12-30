@@ -15,15 +15,18 @@ original ELiPS KSS16 tree (mother parameter x):
 
 Tower: Fp16 = Fp[w]/(w^16 - 2).  2 is a quadratic non-residue mod p
 (p ≡ 5 mod 8), and one checks (Rabin) that X^16 - 2 is irreducible over Fp.
-The subfield Fp2 = Fp[w^8] = Fp[u]/(u^2 - 2), u = w^8.
+The subfields are Fp2 = Fp[w^8] = Fp[u]/(u^2 - 2) (u = w^8) and
+Fp4 = Fp[w^4] = Fp[v]/(v^4 - 2) (v = w^4, v^-1 = 1/2 v^3).
 
-G2 is realised through the quartic twist  E' : y^2 = x^3 + u x  over Fp2,
-embedded into E(Fp16) by  psi(x, y) = (x w^-4, y w^-6)   (s = w^-2, s^4 = 1/u).
+Because k = 16 and d = 4, G2 is realised through the quartic twist over Fp4
+(16/4 = 4): E'(Fp4) : y^2 = x^3 + v^-1 x, embedded into E(Fp16) by
+psi(x, y) = (x w^2, y w^3) onto ker(pi - [p]) <= E(Fp16)[r].
 
 Pairing: ate pairing  e(P, Q) = f_{t-1, psi(Q)}(P)^((p^16 - 1)/r),
-P in E(Fp)[r], Q in E'(Fp2)[r].  Cross-checked against the reduced Tate
+P in E(Fp)[r], Q in E'(Fp4)[r].  Cross-checked against the reduced Tate
 pairing f_{r, P}(Q)^((p^16 - 1)/r).
 """
+import math
 import random
 import sys
 
@@ -298,7 +301,7 @@ def f2_sqrt(z):
     return rr
 
 
-# embed Fp -> Fp16 (coeff 0), Fp2 (a,b) -> a + b*w^8 (coeffs 0 and 8)
+# embed Fp -> Fp16 (coeff 0), Fp2 -> Fp[w^8], Fp4 -> Fp[w^4]
 def lift_fp(z):
     return [z % P] + [0] * 15
 
@@ -310,17 +313,86 @@ def lift_fp2(z):
     return r
 
 
-# psi: E'(Fp2) -> E(Fp16), (x,y) -> (x w^-4, y w^-6)
+def lift_fp4(z):
+    r = [0] * 16
+    for i in range(4):
+        r[4 * i] = z[i] % P
+    return r
+
+
+# Fp4 = Fp[v]/(v^4 - 2) (v = w^4, v^-1 = 1/2 v^3)
+def f4_add(a, b):
+    return [(a[i] + b[i]) % P for i in range(4)]
+
+
+def f4_sub(a, b):
+    return [(a[i] - b[i]) % P for i in range(4)]
+
+
+def f4_mul(a, b):
+    t0 = a[0] * b[0] + 2 * (a[1] * b[3] + a[2] * b[2] + a[3] * b[1])
+    t1 = a[0] * b[1] + a[1] * b[0] + 2 * (a[2] * b[3] + a[3] * b[2])
+    t2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + 2 * (a[3] * b[3])
+    t3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0]
+    return [t0 % P, t1 % P, t2 % P, t3 % P]
+
+
+def f4_pow(a, e):
+    r = [1, 0, 0, 0]
+    b = list(a)
+    while e:
+        if e & 1:
+            r = f4_mul(r, b)
+        b = f4_mul(b, b)
+        e >>= 1
+    return r
+
+
+def f4_inv(a):
+    return f4_pow(a, P**4 - 2)
+
+
+def f4_sqrt(a):
+    q4 = P**4
+    one = [1, 0, 0, 0]
+    if a == [0, 0, 0, 0]:
+        return [0, 0, 0, 0]
+    if f4_pow(a, (q4 - 1) // 2) != one:
+        return None
+    d, s = q4 - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+    z = [1, 1, 0, 0]
+    while f4_pow(z, (q4 - 1) // 2) == one:
+        z[0] += 1
+    m, c, tt, rr = s, f4_pow(z, d), f4_pow(a, d), f4_pow(a, (d + 1) // 2)
+    while tt != one:
+        i, t2 = 0, list(tt)
+        while t2 != one:
+            t2 = f4_mul(t2, t2)
+            i += 1
+        b = list(c)
+        for _ in range(m - i - 1):
+            b = f4_mul(b, b)
+        m, c = i, f4_mul(b, b)
+        tt = f4_mul(tt, c)
+        rr = f4_mul(rr, b)
+    return rr
+
+
+# psi: E'(Fp4): y^2 = x^3 + v^-1 x -> E(Fp16), (x, y) -> (x w^2, y w^3)
 _W = [0] * 16
 _W[1] = 1
 _WINV = f16_inv(_W)
-PSI_X = f16_pow(_WINV, 4)   # w^-4
-PSI_Y = f16_pow(_WINV, 6)   # w^-6
+PSI_X = f16_pow(_W, 2)   # w^2
+PSI_Y = f16_pow(_W, 3)   # w^3
+TW4_A = [0, 0, 0, (P + 1) // 2]  # v^-1 = 1/2 v^3 in Fp4
 
 
 def psi(pt):
     x, y = pt
-    return (f16_mul(lift_fp2(x), PSI_X), f16_mul(lift_fp2(y), PSI_Y))
+    return (f16_mul(lift_fp4(x), PSI_X), f16_mul(lift_fp4(y), PSI_Y))
 
 
 # ---------------------------------------------------------------------------
@@ -397,37 +469,80 @@ def ec_mul(Pt, k):
     return R
 
 
-# EC over Fp2 on the twist E': y^2 = x^3 + u x   (u = (0,1))
-TW_A = U  # coefficient of x is u
+# EC over Fp4 on the quartic twist E': y^2 = x^3 + v^-1 x (Jacobian for speed)
+def _ec4_jdbl(Pt):
+    X1, Y1, Z1 = Pt
+    zero = [0, 0, 0, 0]
+    if Z1 == zero or Y1 == zero:
+        return (zero, [1, 0, 0, 0], zero)
+    XX = f4_mul(X1, X1)
+    YY = f4_mul(Y1, Y1)
+    YYYY = f4_mul(YY, YY)
+    ZZ = f4_mul(Z1, Z1)
+    t = f4_add(X1, YY)
+    S = f4_sub(f4_sub(f4_mul(t, t), XX), YYYY)
+    S = f4_add(S, S)
+    M = f4_add(f4_add(f4_add(XX, XX), XX), f4_mul(TW4_A, f4_mul(ZZ, ZZ)))
+    X3 = f4_sub(f4_mul(M, M), f4_add(S, S))
+    eY = f4_add(YYYY, YYYY)
+    eY = f4_add(eY, eY)
+    eY = f4_add(eY, eY)
+    Y3 = f4_sub(f4_mul(M, f4_sub(S, X3)), eY)
+    yz = f4_add(Y1, Z1)
+    Z3 = f4_sub(f4_sub(f4_mul(yz, yz), YY), ZZ)
+    return (X3, Y3, Z3)
 
 
-def ec2_add(Pt, Qt):
-    if Pt is None:
-        return Qt
-    if Qt is None:
-        return Pt
-    x1, y1 = Pt
-    x2, y2 = Qt
-    if f2_eq(x1, x2) and f2_is_zero(f2_add(y1, y2)):
+def _ec4_jadd(P1, P2):
+    X1, Y1, Z1 = P1
+    X2, Y2, Z2 = P2
+    zero = [0, 0, 0, 0]
+    if Z1 == zero:
+        return P2
+    if Z2 == zero:
+        return P1
+    Z1Z1 = f4_mul(Z1, Z1)
+    Z2Z2 = f4_mul(Z2, Z2)
+    U1 = f4_mul(X1, Z2Z2)
+    U2 = f4_mul(X2, Z1Z1)
+    S1 = f4_mul(Y1, f4_mul(Z2, Z2Z2))
+    S2 = f4_mul(Y2, f4_mul(Z1, Z1Z1))
+    if U1 == U2:
+        if S1 == S2:
+            return _ec4_jdbl(P1)
+        return (zero, [1, 0, 0, 0], zero)
+    H = f4_sub(U2, U1)
+    twoH = f4_add(H, H)
+    I = f4_mul(twoH, twoH)
+    J = f4_mul(H, I)
+    rr = f4_sub(S2, S1)
+    rr = f4_add(rr, rr)
+    V = f4_mul(U1, I)
+    X3 = f4_sub(f4_sub(f4_mul(rr, rr), J), f4_add(V, V))
+    S1J = f4_mul(S1, J)
+    Y3 = f4_sub(f4_mul(rr, f4_sub(V, X3)), f4_add(S1J, S1J))
+    zz = f4_add(Z1, Z2)
+    Z3 = f4_mul(f4_sub(f4_sub(f4_mul(zz, zz), Z1Z1), Z2Z2), H)
+    return (X3, Y3, Z3)
+
+
+def ec4_mul(Pt, k):
+    if Pt is None or k == 0:
         return None
-    if f2_eq(x1, x2) and f2_eq(y1, y2):
-        lam = f2_mul(f2_add(f2_mul((3, 0), f2_mul(x1, x1)), TW_A),
-                     f2_inv(f2_add(y1, y1)))
-    else:
-        lam = f2_mul(f2_sub(y2, y1), f2_inv(f2_sub(x2, x1)))
-    x3 = f2_sub(f2_sub(f2_mul(lam, lam), x1), x2)
-    return (x3, f2_sub(f2_mul(lam, f2_sub(x1, x3)), y1))
-
-
-def ec2_mul(Pt, k):
-    R = None
-    Q = Pt
+    zero = [0, 0, 0, 0]
+    R = (zero, [1, 0, 0, 0], zero)
+    Q = (Pt[0], Pt[1], [1, 0, 0, 0])
     while k:
         if k & 1:
-            R = ec2_add(R, Q)
-        Q = ec2_add(Q, Q)
+            R = _ec4_jadd(R, Q)
+        Q = _ec4_jdbl(Q)
         k >>= 1
-    return R
+    if R[2] == zero:
+        return None
+    zi = f4_inv(R[2])
+    zi2 = f4_mul(zi, zi)
+    zi3 = f4_mul(zi2, zi)
+    return (f4_mul(R[0], zi2), f4_mul(R[1], zi3))
 
 
 # ---------------------------------------------------------------------------
@@ -437,25 +552,36 @@ def miller(Ppt, Qpt, m):
     f = f16_one()
     Rpt = Qpt
     for b in bin(m)[3:]:
-        xR, yR = Rpt
-        lam = f16_div(f16_add(f16_mul(C3, f16_mul(xR, xR)), A16),
-                      f16_add(yR, yR))
-        x2 = f16_sub(f16_sub(f16_mul(lam, lam), xR), xR)
-        y2 = f16_sub(f16_mul(lam, f16_sub(xR, x2)), yR)
-        l = f16_sub(f16_sub(Ppt[1], yR), f16_mul(lam, f16_sub(Ppt[0], xR)))
-        v = f16_sub(Ppt[0], x2)
-        f = f16_div(f16_mul(f16_mul(f, f), l), v)
-        Rpt = (x2, y2)
-        if b == '1':
+        if Rpt is None:
+            f = f16_mul(f, f)
+        else:
             xR, yR = Rpt
-            xQ, yQ = Qpt
-            lam = f16_div(f16_sub(yQ, yR), f16_sub(xQ, xR))
-            x3 = f16_sub(f16_sub(f16_mul(lam, lam), xR), xQ)
-            y3 = f16_sub(f16_mul(lam, f16_sub(xR, x3)), yR)
+            lam = f16_div(f16_add(f16_mul(C3, f16_mul(xR, xR)), A16),
+                          f16_add(yR, yR))
+            x2 = f16_sub(f16_sub(f16_mul(lam, lam), xR), xR)
+            y2 = f16_sub(f16_mul(lam, f16_sub(xR, x2)), yR)
             l = f16_sub(f16_sub(Ppt[1], yR), f16_mul(lam, f16_sub(Ppt[0], xR)))
-            v = f16_sub(Ppt[0], x3)
-            f = f16_div(f16_mul(f, l), v)
-            Rpt = (x3, y3)
+            v = f16_sub(Ppt[0], x2)
+            f = f16_div(f16_mul(f16_mul(f, f), l), v)
+            Rpt = (x2, y2)
+        if b == '1':
+            if Rpt is None:
+                Rpt = Qpt
+            else:
+                xR, yR = Rpt
+                xQ, yQ = Qpt
+                if f16_eq(xR, xQ) and f16_is_zero(f16_add(yR, yQ)):
+                    # R == -Q => R + Q = O: vertical line x_eval - xQ, v_O = 1.
+                    f = f16_mul(f, f16_sub(Ppt[0], xQ))
+                    Rpt = None
+                else:
+                    lam = f16_div(f16_sub(yQ, yR), f16_sub(xQ, xR))
+                    x3 = f16_sub(f16_sub(f16_mul(lam, lam), xR), xQ)
+                    y3 = f16_sub(f16_mul(lam, f16_sub(xR, x3)), yR)
+                    l = f16_sub(f16_sub(Ppt[1], yR), f16_mul(lam, f16_sub(Ppt[0], xR)))
+                    v = f16_sub(Ppt[0], x3)
+                    f = f16_div(f16_mul(f, l), v)
+                    Rpt = (x3, y3)
     return f
 
 
@@ -502,31 +628,29 @@ def find_g1():
 
 
 def find_g2():
-    # #E'(Fp2): twist traces of j=1728 over Fp2 with q = p^2
-    q = P * P
+    # #E'(Fp4): quartic-twist traces of j=1728 over Fp4 (q4 = p^4):
+    # t2 = t^2 - 2p, t4 = t2^2 - 2p^2, 4 p^4 - t4^2 = s4^2 in Z.
+    # Proper quartic twists have trace +-s4; r divides p^4 + 1 + s4 (t4' = -s4).
+    q2 = P * P
     t2 = T * T - 2 * P
-    s2sq = 4 * q - t2 * t2
-    s2 = sqrt_mod(s2sq, P)
-    assert s2 is not None and s2 * s2 % P == s2sq % P
-    cands = [t2, -t2, (t2 + 2 * s2) // 2, (t2 - 2 * s2) // 2,
-             (-t2 + 2 * s2) // 2, (-t2 - 2 * s2) // 2]
-    for t2p in cands:
-        n = q + 1 - t2p
-        if n % R == 0:
-            h = n // R
-            # search an E'(Fp2) point
-            for xa in range(1, 400):
-                for xb in range(0, 400):
-                    xc = (xa, xb)
-                    rhs = f2_add(f2_mul(f2_mul(xc, xc), xc),
-                                 f2_mul(TW_A, xc))
-                    y = f2_sqrt(rhs)
-                    if y is None:
-                        continue
-                    Pt = (xc, y)
-                    G = ec2_mul(Pt, h)
-                    if G is not None and ec2_mul(G, R) is None:
-                        return G, t2p
+    q4 = q2 * q2
+    t4 = t2 * t2 - 2 * q2
+    s4 = math.isqrt(4 * q4 - t4 * t4)
+    assert s4 * s4 == 4 * q4 - t4 * t4
+    t4p = -s4
+    n4 = q4 + 1 - t4p
+    assert n4 % R == 0
+    h4 = n4 // R
+    for c0 in range(1, 200):
+        xc = [c0, 1, 0, 0]
+        rhs = f4_add(f4_mul(f4_mul(xc, xc), xc), f4_mul(TW4_A, xc))
+        y = f4_sqrt(rhs)
+        if y is None:
+            continue
+        Pt = (xc, y)
+        G = ec4_mul(Pt, h4)
+        if G is not None and ec4_mul(G, R) is None:
+            return G, t4p
     raise RuntimeError("no G2")
 
 
@@ -587,19 +711,18 @@ def main():
     G1 = find_g1()
     print("G1.x = 0x%x" % G1[0])
     print("G1.y = 0x%x" % G1[1])
-    G2, t2p = find_g2()
-    print("twist trace t2' = %s, #E'(Fp2)/r = %d bits"
-          % ("t2" if t2p == T * T - 2 * P else "other",
-             ((P * P + 1 - t2p) // R).bit_length()))
-    print("G2'.x = (0x%x, 0x%x)" % G2[0])
-    print("G2'.y = (0x%x, 0x%x)" % G2[1])
+    G2, t4p = find_g2()
+    print("quartic twist trace t4' = -s4, #E'(Fp4)/r = %d bits"
+          % ((P**4 + 1 - t4p) // R).bit_length())
+    print("G2'.x = (%s)" % ", ".join("0x%x" % c for c in G2[0]))
+    print("G2'.y = (%s)" % ", ".join("0x%x" % c for c in G2[1]))
 
-    # psi(G2') must lie in ker(pi - p) and have order r
+    # psi(G2') must lie in ker(pi - [p]) and have order r.
+    # On E[r], t - p = 1 (mod r), so [p]Q = [t - 1]Q (170 bits vs 339 bits).
     Q16 = psi(G2)
     assert ec16_mul(Q16, R) is None
-    assert f16_eq(ec16_fro(Q16)[0], ec16_mul(Q16, P)[0]) and \
-        f16_eq(ec16_fro(Q16)[1], ec16_mul(Q16, P)[1]), "pi(Q) != p Q"
-    print("psi(G2') in E(Fp16): order r, pi(Q) = p Q: OK")
+    assert ec16_fro(Q16) == ec16_mul(Q16, T - 1), "pi(Q) != [p]Q"
+    print("psi(G2') in E(Fp16): order r, pi(Q) = [p]Q: OK")
 
     print("== pairings ==")
     e = ate_pairing(G1, G2)
@@ -615,8 +738,8 @@ def main():
     # bilinearity, ate
     a, b = 7, 13
     e_a = ate_pairing(ec_mul(G1, a), G2)
-    e_b = ate_pairing(G1, ec2_mul(G2, b))
-    e_ab = ate_pairing(ec_mul(G1, a), ec2_mul(G2, b))
+    e_b = ate_pairing(G1, ec4_mul(G2, b))
+    e_ab = ate_pairing(ec_mul(G1, a), ec4_mul(G2, b))
     print("ate: e(aP,Q) == e(P,Q)^a :", f16_eq(e_a, f16_pow(e, a)))
     print("ate: e(P,bQ) == e(P,Q)^b :", f16_eq(e_b, f16_pow(e, b)))
     print("ate: e(aP,bQ) == e(P,Q)^ab:", f16_eq(e_ab, f16_pow(e, a * b)))
@@ -627,19 +750,21 @@ def main():
 
     # cross-check with Tate
     et = tate_pairing(G1, G2)
-    print("tate e(G1,G2) != 1:", not f16_is_one(et))
-    print("tate bilinear e(2P,Q)==e(P,Q)^2:",
-          f16_eq(tate_pairing(ec_mul(G1, 2), G2), f16_pow(et, 2)))
+    assert not f16_is_one(et)
+    assert f16_eq(tate_pairing(ec_mul(G1, 2), G2), f16_pow(et, 2))
+    assert f16_eq(tate_pairing(ec_mul(G1, 5), ec4_mul(G2, 7)), f16_pow(et, 35))
+    print("tate e(G1,G2) != 1: True")
+    print("tate bilinear e(2P,Q)==e(P,Q)^2 & e(5P,7Q)==e(P,Q)^35: True")
 
-    print("== KAT: ate pairing e(G1, G2) as 16 Fp coeffs (w^0..w^15) ==")
-    for i in range(16):
-        print("c[%2d] = 0x%085x" % (i, e[i]))
-
-    with open("tools/reference/kss16_kat.txt", "w") as fh:
-        fh.write("# KSS16 ate pairing e(G1,G2), Fp16 = Fp[w]/(w^16-2), coeffs w^0..w^15\n")
+    if "--write-kat" in sys.argv[1:]:
+        print("== KAT: ate pairing e(G1, G2) as 16 Fp coeffs (w^0..w^15) ==")
         for i in range(16):
-            fh.write("0x%085x\n" % e[i])
-    print("wrote tools/reference/kss16_kat.txt")
+            print("c[%2d] = 0x%085x" % (i, e[i]))
+        with open("tools/reference/kss16_kat.txt", "w") as fh:
+            fh.write("# KSS16 ate pairing e(G1,G2), Fp16 = Fp[w]/(w^16-2), coeffs w^0..w^15\n")
+            for i in range(16):
+                fh.write("0x%085x\n" % e[i])
+        print("wrote tools/reference/kss16_kat.txt")
 
 
 if __name__ == "__main__":

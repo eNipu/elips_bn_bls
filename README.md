@@ -183,7 +183,7 @@ What the parameters mean, and what this library compiles in for each curve:
 | BLS12-381 | y² = x³ + 4 | 381 bits | 255 bits | 12 | sextic twist in Fp² | `e³` (see below) |
 | BLS12-461 | y² = x³ + 4 | 461 bits | 308 bits | 12 | sextic twist in Fp² | `e³` |
 | BN-462 | y² = x³ − 4 | 462 bits | 462 bits | 12 | sextic twist in Fp² | `e` exactly |
-| KSS16 | y² = x³ + x | 339 bits | 263 bits | 16 | quartic twist E′(Fp²), y² = x³ + u x, embedded into E(Fp16) | `e` exactly, ate over t−1 |
+| KSS16 | y² = x³ + x | 339 bits | 263 bits | 16 | quartic twist E′(Fp⁴), y² = x³ + v⁻¹ x, embedded into E(Fp16) | `e` exactly, ate over t−1 |
 
 **On BLS12 the pairing returns `e³`, not `e`.** That is a property of the
 standard final-exponentiation chain, which RELIC and the original library also
@@ -194,11 +194,11 @@ values will not match an implementation that outputs `e`; use
 
 KSS16 (Kachisa–Schaefer–Scott, embedding degree 16) has no *sextic* twist — 6
 does not divide 16 — so the Fp2 twist API used by BLS12/BN does not apply.
-It does have the quartic twist: 16/4 = 4, and the twist E′: y² = x³ + u x
-over Fp² (u = w⁸, u² = 2) embeds into E(Fp16) by ψ(x, y) = (x·w⁻⁴, y·w⁻⁶);
-G2 is generated on E′(Fp2) and stored in E(Fp16) as ker(π − [p]). The pairing
-itself runs directly in E(Fp16): the API is `kss16_pairing` /
-`kss16_tate_pairing` in
+It does have a quartic twist over Fp⁴ = Fp[v]/(v⁴ − 2) (v = w⁴, since
+16/4 = 4): E′: y² = x³ + v⁻¹ x (v⁻¹ = ½ v³) embeds into E(Fp16) by
+ψ(x, y) = (x·w², y·w³) onto G2 = ker(π − [p]) ⊂ E(Fp16)[r], where G2 points
+are currently stored. The pairing itself runs directly in E(Fp16): the API is
+`kss16_pairing` / `kss16_tate_pairing` in
 [`include/elips/kss16_pairing.h`](include/elips/kss16_pairing.h), with the Fp16
 tower in [`include/elips/fp16.h`](include/elips/fp16.h); `elips/pairing.h`
 includes it transparently. The ate loop runs over t − 1 and the final

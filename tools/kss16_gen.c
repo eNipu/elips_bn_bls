@@ -16,11 +16,12 @@
  * (src/pairing/kss16_pairing.c) has its own ep16 group law over Fp16.
  *
  * G2 construction (see BILINEARITY.md):
- *   G2' is an order-r point of the quartic twist E'(Fp2): y^2 = x^3 + u x,
- *   u = w^8, u^2 = 2, found by clearing the twist cofactor h2 = (p^2+1-t2')/r
- *   where t2' is the twist trace with r | p^2+1-t2'.  The embedding
- *   psi(x, y) = (x w^-4, y w^-6) = (x * 2^-1 w^12, y * 2^-1 w^10) maps E'(Fp2)
- *   onto ker(pi - [p]) in E(Fp16), and that is the G2 the pairing uses.
+ *   Because k = 16 and j = 1728 (quartic twists, d = 4), the twist containing
+ *   G2 lives over Fp^(16/4) = Fp4 = Fp[v]/(v^4 - 2) (v = w^4), specifically
+ *   E'(Fp4): y^2 = x^3 + v^-1 x (v^-1 = 1/2 v^3), embedded into E(Fp16) via
+ *   psi(x, y) = (x w^2, y w^3) onto ker(pi - [p]) <= E(Fp16)[r].  Here find_g2
+ *   constructs G2 directly in E(Fp16) via the Frobenius projector
+ *   (pi - 1)([#E(Fp16)/r^2] S), which lands on that twist subspace.
  *
  * Build (from the repo root):
  *   cc -O2 -DELIPS_CURVE_KSS16 -Iinclude -Isrc \
@@ -213,10 +214,10 @@ static void cofactor_h1(limb_t *h1, int *h1bits)
     *h1bits = w_bits(h1, WL);
 }
 
-/* h2 = (p^2 + 1 - t2') / r where t2' is the twist trace.  The quartic twist
- * E': y^2 = x^3 + u x over Fp2 has trace t2' with r | p^2+1-t2'; among the six
- * CM candidates (t2, -t2, (t2 +- 2 s2)/2, (-t2 +- 2 s2)/2 with s2^2 = 4p^2-t2^2)
- * exactly those with r | p^2+1-t2' qualify; we pick the first that does. */
+/* Historical note: an Fp2 twist cannot hold G2 for k = 16 (16/4 = 4, so the
+ * order-r quartic twist lives over Fp4, where r | p^4 + 1 + s4; over Fp2 only
+ * the untwisted trace t2 has r | p^2 + 1 - t2, which is G1).  Kept unused;
+ * find_g2 below uses the E(Fp16) Frobenius projector directly. */
 static limb_t twist_h2[WL];
 static int    twist_h2bits;
 

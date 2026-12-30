@@ -106,6 +106,136 @@ static void mul16_small(ep16_t *r, const ep16_t *p, unsigned long long k)
     ep16_mul(r, p, kk, bits ? bits : 1);
 }
 
+/* Reference flat schoolbook product in Fp[w]/(w^16 - 2), kept in the test as
+ * an independent oracle for the 4-level Karatsuba tower in src/arith/fp16.c. */
+static void ref_fp16_mul_flat(fp16_t r, const fp16_t a, const fp16_t b)
+{
+    fp_t t[31], p;
+    memset(t, 0, sizeof t);
+    for (int i = 0; i < 16; i++) {
+        for (int j = 0; j < 16; j++) {
+            fp_mul(p, a[i], b[j]);
+            fp_add(t[i + j], t[i + j], p);
+        }
+    }
+    for (int k = 30; k >= 16; k--) {
+        fp_add(p, t[k], t[k]);
+        fp_add(t[k - 16], t[k - 16], p);
+    }
+    for (int i = 0; i < 16; i++) fp_copy(r[i], t[i]);
+}
+
+static void test_tower_and_quartic_twist(const ep16_t *G2)
+{
+    /* 1. Differential test: 4-level Karatsuba tower mul/sqr/inv/norm vs flat
+     *    schoolbook & Frobenius norm, plus full output-input aliasing. */
+    int mul_ok = 1, sqr_ok = 1, inv_ok = 1, norm_ok = 1, alias_ok = 1;
+    for (int t = 0; t < 32; t++) {
+        fp16_t a, b, got, want, one, alias;
+        fp16_set_one(one);
+        for (int i = 0; i < 16; i++) {
+            if (fp_rand(a[i]) || fp_rand(b[i])) { mul_ok = 0; break; }
+        }
+        fp16_mul(got, a, b);
+        ref_fp16_mul_flat(want, a, b);
+        if (!fp16_eq(got, want)) mul_ok = 0;
+
+        fp16_sqr(got, a);
+        ref_fp16_mul_flat(want, a, a);
+        if (!fp16_eq(got, want)) sqr_ok = 0;
+
+        if (!fp16_is_zero(a)) {
+            fp16_t inv, prod;
+            fp16_inv(inv, a);
+            ref_fp16_mul_flat(prod, a, inv);
+            if (!fp16_eq(prod, one)) inv_ok = 0;
+
+            fp16_copy(alias, a);
+            fp16_inv(alias, alias);
+            if (!fp16_eq(alias, inv)) alias_ok = 0;
+        }
+
+        /* Frobenius norm prod_{j=0..7} fro^(2j)(a) vs tower fp16_norm_fp2 */
+        fp16_t acc, cur;
+        fp16_copy(acc, a);
+        fp16_copy(cur, a);
+        for (int j = 1; j < 8; j++) {
+            fp16_frobenius2(cur, cur);
+            ref_fp16_mul_flat(acc, acc, cur);
+        }
+        fp16_f2_t n2;
+        fp16_norm_fp2(n2, a);
+        if (!fp_eq(n2[0], acc[0]) || !fp_eq(n2[1], acc[8])) norm_ok = 0;
+        for (int i = 1; i < 16; i++) {
+            if (i != 8 && !fp_is_zero(acc[i])) norm_ok = 0;
+        }
+
+        /* Aliasing: r == a, r == b, r == a == b */
+        fp16_copy(alias, a);
+        fp16_mul(alias, alias, b);
+        ref_fp16_mul_flat(want, a, b);
+        if (!fp16_eq(alias, want)) alias_ok = 0;
+
+        fp16_copy(alias, b);
+        fp16_mul(alias, a, alias);
+        if (!fp16_eq(alias, want)) alias_ok = 0;
+
+        fp16_copy(alias, a);
+        fp16_mul(alias, alias, alias);
+        ref_fp16_mul_flat(want, a, a);
+        if (!fp16_eq(alias, want)) alias_ok = 0;
+
+        fp16_copy(alias, a);
+        fp16_sqr(alias, alias);
+        if (!fp16_eq(alias, want)) alias_ok = 0;
+    }
+    fp16_t z;
+    fp16_set_zero(z);
+    fp16_inv(z, z);
+    CHECK(mul_ok, "fp16_mul (81M tower) == flat schoolbook");
+    CHECK(sqr_ok, "fp16_sqr (54M tower) == flat schoolbook");
+    CHECK(inv_ok && fp16_is_zero(z), "fp16_inv (134M tower) * a == 1 and inv(0) == 0");
+    CHECK(norm_ok, "fp16_norm_fp2 == Frobenius norm to Fp[w^8]");
+    CHECK(alias_ok, "fp16 mul/sqr/inv output-input aliasing");
+
+    /* 2. Quartic twist E'(Fp4): y^2 = x^3 + v^-1 x (v = w^4, v^-1 = 1/2 w^12)
+     *    embedded into E(Fp16): Y^2 = X^3 + X by psi(x, y) = (x w^2, y w^3). */
+    fp16_t x4, y4, lx, ly, mx, my, psi_x, psi_y;
+    fp16_set_zero(x4);
+    fp16_set_zero(y4);
+    int twist_support_ok = 1;
+    for (int i = 0; i < 16; i++) {
+        if (i % 4 == 2)      fp_copy(x4[i - 2], G2->x[i]);
+        else if (!fp_is_zero(G2->x[i])) twist_support_ok = 0;
+
+        if (i % 4 == 3)      fp_copy(y4[i - 3], G2->y[i]);
+        else if (!fp_is_zero(G2->y[i])) twist_support_ok = 0;
+
+        fp_copy(psi_x[i], PSI_X[i]);
+        fp_copy(psi_y[i], PSI_Y[i]);
+    }
+    fp16_mul_psi_x(lx, x4);
+    fp16_mul_psi_y(ly, y4);
+    fp16_mul(mx, x4, psi_x);
+    fp16_mul(my, y4, psi_y);
+    CHECK(twist_support_ok && fp16_eq(lx, G2->x) && fp16_eq(ly, G2->y),
+          "G2 = psi(x', y') = (x' w^2, y' w^3) from Fp4");
+    CHECK(fp16_eq(lx, mx) && fp16_eq(ly, my),
+          "fp16_mul_psi_x/y agrees with PSI_X/PSI_Y product");
+
+    /* Verify (y')^2 == (x')^3 + v^-1 x' directly in Fp4 <= Fp16. */
+    fp16_t v, v_inv, lhs4, rhs4, t4;
+    fp16_set_zero(v);
+    fp_set_one(v[4]);                        /* v = w^4 */
+    fp16_inv(v_inv, v);                      /* v^-1 = 1/2 w^12 */
+    fp16_sqr(lhs4, y4);
+    fp16_sqr(t4, x4);
+    fp16_mul(rhs4, t4, x4);
+    fp16_mul(t4, v_inv, x4);
+    fp16_add(rhs4, rhs4, t4);
+    CHECK(fp16_eq(lhs4, rhs4), "G2 preimage on E'(Fp4): y^2 = x^3 + v^-1 x");
+}
+
 int main(void)
 {
     /* generators from the params header (Montgomery form) */
@@ -120,6 +250,7 @@ int main(void)
     fp16_set_one(G2.z);
     CHECK(ep16_on_curve(&G2), "G2 on curve in E(Fp16)");
     CHECK(kss16_g2_in_subgroup(&G2), "G2 in ker(pi - [p]) subgroup");
+    test_tower_and_quartic_twist(&G2);
 
     /* KAT */
     fp_t katx, katy; fp16_t kate;
@@ -185,17 +316,18 @@ int main(void)
      * exactly, without depending on that power, is that the Tate value is
      * also in mu_r, is non-trivial, and is itself bilinear. */
     {
-        fp16_t et, etr, et31;
+        fp16_t et, etr, et_ab, et_want;
         int rc2 = kss16_tate_pairing(et, &G1, &G2);
         CHECK(rc2 == 1, "tate pairing accepted");
         CHECK(!fp16_is_one(et), "tate e(G1, G2) != 1 (non-degenerate)");
         fp16_exp(etr, et, ELIPS_ORDER, ELIPS_ORDER_BITS);
         CHECK(fp16_is_one(etr), "tate e(G1, G2)^r == 1");
-        /* Tate is linear in Q only up to the final exponentiation's effect on
-         * the (vertical-line) factors; after kss16_final_exp the reduced Tate
-         * pairing IS bilinear in both arguments, so check both directions on
-         * the ate side (already done above) and just non-degeneracy/range here. */
-        (void)et31;
+        ep_t aP; mul_small(&aP, &G1, 31);
+        ep16_t bQ; mul16_small(&bQ, &G2, 11);
+        int rc_ab = kss16_tate_pairing(et_ab, &aP, &bQ);
+        fp16_exp(et_want, et, (const limb_t[]){341}, 9);
+        CHECK(rc_ab == 1 && fp16_eq(et_ab, et_want),
+              "tate bilinearity e([31]P, [11]Q) == e(P,Q)^341");
     }
     /* subgroup rejection: a random Fp16 point must be rejected */
     {
