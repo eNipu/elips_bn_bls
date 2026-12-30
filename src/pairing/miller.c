@@ -1,5 +1,12 @@
 /*
- * Optimal ate Miller loop over homogeneous projective coordinates.
+ * Optimal ate Miller loop over homogeneous projective coordinates, multi-pairing
+ * with shared squarings, Costello-Stebila fixed-argument G2 precomputation,
+ * cyclotomic final exponentiation (BLS12 3*lambda and BN exact lambda), and
+ * exact endomorphism subgroup membership tests.
+ *
+ * See MATHEMATICS.md Sections 4.4 and 5 for full proofs and progressive
+ * comparisons against the textbook Python oracles in
+ * tools/reference/{pairing_ref,subgroup_ref,karabina_ref}.py.
  *
  * Line functions
  * --------------

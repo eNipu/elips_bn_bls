@@ -1,6 +1,7 @@
 /*
  * Plain ate, Vercauteren 35-bit optimal ate, and reduced Tate pairings on
- * KSS16 (ELIPS_CURVE_KSS16).  See include/elips/kss16_pairing.h.
+ * KSS16 (ELIPS_CURVE_KSS16).  See include/elips/kss16_pairing.h,
+ * MATHEMATICS.md Sections 1.2, 4.4 & 5.3, and tools/reference/kss16_ref.py.
  *
  * Quartic-twist projective Miller loop
  * ------------------------------------

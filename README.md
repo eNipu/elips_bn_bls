@@ -375,7 +375,7 @@ same kind of change and narrowed it again, from 7.5x to 6.9x on verification.
 ├── tools/            reference oracle (Python), generators, verification
 ├── bench/            benchmark harness and recorded baselines
 ├── docs site         built by Doxygen from the sources (see .github/workflows)
-└── *.md              ARCHITECTURE.md, CURVES.md, BILINEARITY.md, CONTRIBUTING.md, ...
+└── *.md              MATHEMATICS.md, ARCHITECTURE.md, CURVES.md, BILINEARITY.md, ...
 ```
 
 Module layout, the layering and why the boundaries are where they are:
@@ -383,6 +383,7 @@ Module layout, the layering and why the boundaries are where they are:
 
 ## Documentation
 
+- [MATHEMATICS.md](MATHEMATICS.md) — progressive mathematical & implementation monograph (textbook definitions → algebraic optimizations → Python reference oracles → constant-time C11 & x86-64/AArch64 assembly)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module layout and layering
 - [CURVES.md](CURVES.md) — per-curve parameters, sizes, encodings, hash-to-curve
 - [BILINEARITY.md](BILINEARITY.md) — why the pairing is bilinear, and the tests that prove it

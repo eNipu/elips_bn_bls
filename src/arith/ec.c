@@ -1,14 +1,18 @@
 /*
- * Instantiates the Jacobian group law for both curves from one template.
- * src/arith/ec_jacobian.h has the formulas, src/arith/ec_tmpl.h the ladders.
+ * Instantiates the Jacobian group law for E(Fp) and E'(Fp2) from one template,
+ * plus 2D/4D GLV and GLS endomorphism scalar ladders.
+ * src/arith/ec_jacobian.h has the group-law formulas, src/arith/ec_tmpl.h the
+ * plain ladders, and MATHEMATICS.md Section 4 (with tools/reference/glv_ref.py)
+ * derives the lattice reductions, Babai bounds, and constant-time guarantees.
  */
 #include "elips/ec.h"
+#include "ct.h"
 
 #ifdef ELIPS_FAMILY_KSS16
-/* KSS16 has no sextic twist and no GLV endomorphism constants: G2 lives
- * directly in E(Fp16) (see elips/kss16_pairing.h) and ep_phi/ep2_psi/
- * ep2_mul_glv/ep_mul_glv are not defined.  Only the ep part of the template
- * below is instantiated; the ep2 part is guarded out. */
+/* KSS16 has j = 1728 (no sextic Fp2 twist or order-3 beta endomorphism): its G2
+ * lives on the quartic M-twist E'(Fp4) implemented in src/pairing/kss16_pairing.c
+ * (see MATHEMATICS.md Section 1.2 & Section 5.3). Only the ep part of the
+ * template below is instantiated here; the ep2 part is guarded out. */
 #define ELIPS_EC_NO_EP2 1
 /* ep_phi's eigenvalue constant is a BLS/BN-only parameter. */
 static const limb_t EP_BETA_DUMMY[FP_LIMBS] = { 0 };

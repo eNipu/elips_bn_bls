@@ -1,5 +1,8 @@
 /*
- * BLS signatures, draft-irtf-cfrg-bls-signature. See include/elips/bls.h.
+ * BLS signatures, draft-irtf-cfrg-bls-signature. See include/elips/bls.h and
+ * MATHEMATICS.md Section 6.5 (HKDF KeyGen, single multi-pairing verification,
+ * rogue-key attack derivation, and BLS_POP_ vs. BLS_SIG_ random-oracle domain
+ * isolation).
  *
  * Deliberately a thin layer. Everything below it -- hash-to-curve with the
  * registered RFC 9380 suite, the compressed encodings, subgroup checks, the

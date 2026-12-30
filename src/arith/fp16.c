@@ -1,6 +1,7 @@
 /*
  * Fp16 = Fp[w]/(w^16 - 2) arithmetic for the KSS16 curve.
- * See include/elips/fp16.h.
+ * See include/elips/fp16.h, MATHEMATICS.md Section 3.4, and the flat-basis
+ * Python textbook oracle in tools/reference/kss16_ref.py.
  *
  * Tower structure
  * ---------------

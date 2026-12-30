@@ -1,6 +1,11 @@
 /*
  * map_to_curve, written once and instantiated for E(Fp) and E'(Fp2).
  *
+ * Covers both Simplified SWU + Horner isogeny (including the single-exponentiation
+ * q == 9 mod 16 8th-root-of-unity square-root trick in sswu_root) and direct
+ * constant-time Shallue-van de Woestijne (SVDW). See MATHEMATICS.md Section 6.2
+ * and the independent Python specification oracle tools/reference/h2c_ref.py.
+ *
  * Same reasoning as src/arith/ec_tmpl.h: the two versions are the same algebra
  * over different fields, and two hand-copied versions drift. Here it matters
  * more than usual, because a hash-to-curve map that is subtly wrong still
