@@ -73,21 +73,34 @@ void ep16_from_ep(ep16_t *r, const ep_t *p);
 /* --- pairing --------------------------------------------------------------- */
 
 /* Miller loop only, no final exponentiation.  Q affine in E(Fp16), P affine
- * in E(Fp).  Returns f_{t-1,Q}(P) in Fp16. */
+ * in E(Fp).  For Q in the quartic-twist image psi(E'(Fp4)), runs in
+ * homogeneous projective coordinates on E'(Fp4) over the signed NAF of t - 1
+ * with sparse (0, 1, 3) line evaluations (zero inversions; agrees with the
+ * affine loop up to an Fp8* factor killed by kss16_final_exp). */
 void kss16_miller(fp16_t f, const fp16_t qx, const fp16_t qy,
                   const fp_t px, const fp_t py);
 
-/* f^((p^16-1)/r) exactly, by the easy/hard split above.  Slow reference
- * path is fp16_exp by (p^16-1)/r directly; this is the fast one. */
+/* Vercauteren 35-bit optimal ate Miller loop exploiting x + p - 2 p^5 = 0
+ * (mod r): 35 doublings + 4 additions on E'(Fp4), plus one chord and one
+ * conjugated tangent line (zero inversions). */
+void kss16_opt_ate_miller(fp16_t f, const fp16_t qx, const fp16_t qy,
+                          const fp_t px, const fp_t py);
+
+/* f^((p^16-1)/r) = (fro8(f)*f^-1)^((p^8+1)/r) exactly, via 8-stream base-p
+ * Frobenius Shamir multi-exponentiation and 36-mul cyclotomic squaring. */
 void kss16_final_exp(fp16_t r, const fp16_t f);
 
-/* The full ate pairing e(P, Q) in mu_r <= Fp16*.
+/* The full plain ate pairing e(P, Q) = f_{t-1,Q}(P)^((p^16-1)/r) in mu_r.
  *
  * Returns 0 and leaves the result at one if either input is the identity or
- * fails its subgroup check (P: [r]P = O via the curve cofactor-free check
- * ep_in_subgroup equivalent; Q: pi(Q) = [p]Q and [r]Q = O), so a caller that
- * ignores the return value gets a useless answer rather than a wrong one. */
+ * fails its subgroup check. */
 int kss16_pairing(fp16_t out, const ep_t *P, const ep16_t *Q);
+
+/* Vercauteren's 35-bit optimal ate pairing on KSS16 (x + p - 2 p^5 = 0 mod r).
+ * Bilinear, non-degenerate into mu_r, related to kss16_pairing by the exact
+ * compile-time power ELIPS_OPT_ATE_RATIO:
+ *   kss16_opt_ate_pairing(P, Q) == kss16_pairing(P, Q)^ELIPS_OPT_ATE_RATIO. */
+int kss16_opt_ate_pairing(fp16_t out, const ep_t *P, const ep16_t *Q);
 
 /* The reduced Tate pairing f_{r,P}(Q)^((p^16-1)/r), used as an independent
  * cross-check of the ate value in the tests: the two agree up to the
@@ -102,10 +115,11 @@ int kss16_tate_pairing(fp16_t out, const ep_t *P, const ep16_t *Q);
 void kss16_g1_generator(ep_t *g);
 void kss16_g2_generator(ep16_t *g);
 
-/* Subgroup checks.  ep_in_subgroup works unchanged for P in E(Fp)[r]
- * (KSS16's G1 cofactor is (p+1-t)/r, so the endomorphism test does NOT
- * apply; the check is [r]P = O via a plain ladder -- see the note in
- * kss16_pairing.c).  For Q the check is pi(Q) = [p]Q plus [r]Q = O. */
+/* Subgroup checks.  For P in E(Fp)[r], [r]P = O via ep_mul.  For Q, verifies
+ * Q = psi(Q') on the quartic twist E'(Fp4): y^2 = x^3 + v^-1 x, clears the
+ * 2-torsion factor by 2-descent (N_{Fp4/Fp}(x') a non-zero square mod p), and
+ * checks the 35-bit Frobenius relation [x]Q' + pi_tilde(Q') = [2]pi_tilde^5(Q')
+ * in projective Fp4 coordinates (zero inversions). */
 int kss16_g2_in_subgroup(const ep16_t *Q);
 
 #endif /* ELIPS_KSS16_PAIRING_H */

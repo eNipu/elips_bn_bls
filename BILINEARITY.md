@@ -155,11 +155,11 @@ fails (`pairing.detects_corruption`), so the oracle can actually fail.
 
 | piece | BLS12/BN | KSS16 |
 |-------|----------|-------|
-| Miller loop | `src/pairing/miller.c` (`pairing_miller`) | `src/pairing/kss16_pairing.c` (`kss16_miller` → `miller_generic`, loop parameter m = t−1) |
-| final exponentiation | `pairing_final_exp_fast` ((p¹²−1)/r) | `kss16_final_exp` ((p¹⁶−1)/r = (p⁸−1)·hard) |
-| G2 group law | `ep2_*` on the sextic twist E′(Fp2) | `ep16_*` directly on E(Fp16), y² = x³ + x |
-| G2 subgroup check | `ep2_in_subgroup` (endomorphism) | `kss16_g2_in_subgroup` (π(Q) = [p]Q and [r]Q = O) |
-| Fp^k arithmetic | `src/arith/fpx.c` (Fp2/Fp6/Fp12 tower) | `src/arith/fp16.c` + `src/arith/fp16_sqrt.c` (4-level Karatsuba tower over Fp[w]/(w¹⁶−2)) |
+| Miller loop | `src/pairing/miller.c` (`pairing_miller`) | `src/pairing/kss16_pairing.c` (`kss16_miller` over NAF t−1 & `kss16_opt_ate_miller` over 35-bit x + p − 2p⁵, projective on E′(Fp⁴)) |
+| final exponentiation | `pairing_final_exp_fast` ((p¹²−1)/r) | `kss16_final_exp` ((p⁸−1) easy + 8-stream base-p Shamir with 36M `fp16_sqr_cyc`) |
+| G2 group law | `ep2_*` on the sextic twist E′(Fp2) | Projective E′(Fp⁴) inside Miller/subgroup + `ep16_*` on E(Fp16) |
+| G2 subgroup check | `ep2_in_subgroup` (endomorphism) | `kss16_g2_in_subgroup` (Fp⁴ 2-descent + 35-bit [x]Q′ + π̃(Q′) = [2]π̃⁵(Q′)) |
+| Fp^k arithmetic | `src/arith/fpx.c` (Fp2/Fp6/Fp12 tower) | `src/arith/fp16.c` + `src/arith/fp16_sqrt.c` (4-level Karatsuba tower + 72M sparse lines) |
 
 ## 5. KSS16 in one paragraph
 

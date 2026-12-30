@@ -36,6 +36,10 @@ typedef fp_t fp16_t[16];
  * tower, so the fp2_t type is reinterpreted, not reused. */
 typedef fp_t fp16_f2_t[2];
 
+/* Quartic-twist subfield element c0 + c1 v + c2 v^2 + c3 v^3 in
+ * Fp4 = Fp[v]/(v^4 - 2) (v = w^4). */
+typedef fp_t fp16_f4_t[4];
+
 void fp16_set_zero(fp16_t r);
 void fp16_set_one(fp16_t r);
 void fp16_copy(fp16_t r, const fp16_t a);
@@ -75,5 +79,33 @@ void fp16_mul_psi_y(fp16_t r, const fp16_t a);
 /* Fp16/Fp2 norm: N(a) = prod_{j=0..7} fro^{2j}(a), an element of Fp2
  * returned as two fp_t in Montgomery form (c0, c8). */
 void fp16_norm_fp2(fp16_f2_t r, const fp16_t a);
+
+/* Fast squaring in the cyclotomic subgroup G_{Phi_16}(p) = {a : a^(p^8+1) = 1}
+ * (36 fp_mul: two Fp8 squarings, zero general multiplications). */
+void fp16_sqr_cyc(fp16_t r, const fp16_t a);
+
+/* Multiply f in Fp16 by a sparse Miller line L = l0 + l1*w + l3*w^3 with
+ * l0, l1, l3 in Fp4 = Fp[w^4] and zero w^2 term (72 fp_mul). */
+void fp16_mul_sparse_013(fp16_t r, const fp16_t f,
+                         const fp16_f4_t l0, const fp16_f4_t l1,
+                         const fp16_f4_t l3);
+
+/* Arithmetic on Fp4 = Fp[v]/(v^4 - 2) (v = w^4) for the quartic twist E'(Fp4). */
+void fp16_f4_set_zero(fp16_f4_t r);
+void fp16_f4_set_one(fp16_f4_t r);
+void fp16_f4_copy(fp16_f4_t r, const fp16_f4_t a);
+int  fp16_f4_is_zero(const fp16_f4_t a);
+int  fp16_f4_eq(const fp16_f4_t a, const fp16_f4_t b);
+void fp16_f4_add(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b);
+void fp16_f4_sub(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b);
+void fp16_f4_neg(fp16_f4_t r, const fp16_f4_t a);
+void fp16_f4_hlv(fp16_f4_t r, const fp16_f4_t a);
+void fp16_f4_mul_fp(fp16_f4_t r, const fp16_f4_t a, const fp_t s);
+/* Multiply by v^-1 = 1/2 v^3 in Fp4 (0 fp_mul). */
+void fp16_f4_mul_vinv(fp16_f4_t r, const fp16_f4_t a);
+void fp16_f4_mul(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b);
+void fp16_f4_sqr(fp16_f4_t r, const fp16_f4_t a);
+/* Full field norm N_{Fp4/Fp}(a) in Fp (6 fp_mul). */
+void fp16_f4_norm_fp(fp_t r, const fp16_f4_t a);
 
 #endif /* ELIPS_FP16_H */

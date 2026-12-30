@@ -234,6 +234,68 @@ static void test_tower_and_quartic_twist(const ep16_t *G2)
     fp16_mul(t4, v_inv, x4);
     fp16_add(rhs4, rhs4, t4);
     CHECK(fp16_eq(lhs4, rhs4), "G2 preimage on E'(Fp4): y^2 = x^3 + v^-1 x");
+
+    /* 3. Cyclotomic squaring (36M) & sparse (0,1,3) line product (72M) vs
+     *    general Fp16 operations, plus Shamir final-exp vs direct ELIPS_HARD_EXP. */
+    int cyc_ok = 1, sparse_ok = 1, fexp_ok = 1;
+    for (int t = 0; t < 16; t++) {
+        fp16_t a, g, inv_a, got, want, line_full;
+        fp16_f4_t l0, l1, l3;
+        do {
+            for (int i = 0; i < 16; i++)
+                if (fp_rand(a[i])) { cyc_ok = 0; break; }
+        } while (fp16_is_zero(a));
+
+        /* Project a into G_{Phi_16}(p) via g = fro8(a) * a^-1 */
+        fp16_frobenius8(g, a);
+        fp16_inv(inv_a, a);
+        fp16_mul(g, g, inv_a);
+
+        fp16_sqr_cyc(got, g);
+        fp16_sqr(want, g);
+        if (!fp16_eq(got, want)) cyc_ok = 0;
+        /* Aliasing on fp16_sqr_cyc */
+        fp16_copy(got, g);
+        fp16_sqr_cyc(got, got);
+        if (!fp16_eq(got, want)) cyc_ok = 0;
+
+        fp16_set_zero(line_full);
+        for (int j = 0; j < 4; j++) {
+            if (fp_rand(l0[j]) || fp_rand(l1[j]) || fp_rand(l3[j])) {
+                sparse_ok = 0; break;
+            }
+            fp_copy(line_full[4 * j + 0], l0[j]);
+            fp_copy(line_full[4 * j + 1], l1[j]);
+            fp_copy(line_full[4 * j + 3], l3[j]);
+        }
+        fp16_mul_sparse_013(got, a, l0, l1, l3);
+        fp16_mul(want, a, line_full);
+        if (!fp16_eq(got, want)) sparse_ok = 0;
+        /* Aliasing on fp16_mul_sparse_013 */
+        fp16_copy(got, a);
+        fp16_mul_sparse_013(got, got, l0, l1, l3);
+        if (!fp16_eq(got, want)) sparse_ok = 0;
+
+        if (t < 3) {
+            kss16_final_exp(got, a);
+            fp16_exp(want, g, ELIPS_HARD_EXP, ELIPS_HARD_BITS);
+            if (!fp16_eq(got, want)) fexp_ok = 0;
+        }
+    }
+    CHECK(cyc_ok, "fp16_sqr_cyc (36M) == fp16_sqr on G_{Phi_16}");
+    CHECK(sparse_ok, "fp16_mul_sparse_013 (72M) == full fp16_mul");
+    CHECK(fexp_ok, "kss16_final_exp (Shamir + cyc) == plain hard exp");
+
+    /* 4. 2-torsion T2 = (0, 0) and order-2r point T2 + G2 must be rejected! */
+    ep16_t T2, T2_plus_G2;
+    fp16_t zero16;
+    fp16_set_zero(zero16);
+    ep16_from_affine(&T2, zero16, zero16);
+    ep16_add(&T2_plus_G2, &T2, G2);
+    CHECK(ep16_on_curve(&T2) && !kss16_g2_in_subgroup(&T2),
+          "2-torsion point T2 = (0, 0) rejected by G2 check");
+    CHECK(ep16_on_curve(&T2_plus_G2) && !kss16_g2_in_subgroup(&T2_plus_G2),
+          "order-2r point T2 + G2 rejected by 2-descent G2 check");
 }
 
 int main(void)
@@ -328,6 +390,37 @@ int main(void)
         fp16_exp(et_want, et, (const limb_t[]){341}, 9);
         CHECK(rc_ab == 1 && fp16_eq(et_ab, et_want),
               "tate bilinearity e([31]P, [11]Q) == e(P,Q)^341");
+    }
+    /* Vercauteren 35-bit optimal ate pairing (x + p - 2 p^5 = 0 mod r):
+     * non-degeneracy, range in mu_r, joint bilinearity, exact closed-form
+     * divisor relation e_opt == e_ate^ELIPS_OPT_ATE_RATIO, and order-2r rejection. */
+    {
+        fp16_t eo, eor, eo_ab, eo_want, e_ate_pow, eo_bad;
+        int rco = kss16_opt_ate_pairing(eo, &G1, &G2);
+        CHECK(rco == 1, "35-bit optimal ate pairing accepted");
+        CHECK(!fp16_is_one(eo), "optimal ate e_opt(G1, G2) != 1");
+        fp16_exp(eor, eo, ELIPS_ORDER, ELIPS_ORDER_BITS);
+        CHECK(fp16_is_one(eor), "optimal ate e_opt(G1, G2)^r == 1");
+
+        fp16_exp(e_ate_pow, e, ELIPS_OPT_ATE_RATIO, ELIPS_OPT_ATE_RATIO_BITS);
+        CHECK(fp16_eq(eo, e_ate_pow),
+              "e_opt(G1, G2) == e_ate(G1, G2)^ELIPS_OPT_ATE_RATIO");
+
+        ep_t aP; mul_small(&aP, &G1, 31);
+        ep16_t bQ; mul16_small(&bQ, &G2, 11);
+        int rco_ab = kss16_opt_ate_pairing(eo_ab, &aP, &bQ);
+        fp16_exp(eo_want, eo, (const limb_t[]){341}, 9);
+        CHECK(rco_ab == 1 && fp16_eq(eo_ab, eo_want),
+              "optimal ate bilinearity e_opt([31]P, [11]Q) == e_opt^341");
+
+        ep16_t T2, T2_plus_G2;
+        fp16_t zero16;
+        fp16_set_zero(zero16);
+        ep16_from_affine(&T2, zero16, zero16);
+        ep16_add(&T2_plus_G2, &T2, &G2);
+        int rco_bad = kss16_opt_ate_pairing(eo_bad, &G1, &T2_plus_G2);
+        CHECK(rco_bad == 0 && fp16_is_one(eo_bad),
+              "optimal ate rejects order-2r point T2 + G2");
     }
     /* subgroup rejection: a random Fp16 point must be rejected */
     {

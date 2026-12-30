@@ -183,7 +183,7 @@ What the parameters mean, and what this library compiles in for each curve:
 | BLS12-381 | y² = x³ + 4 | 381 bits | 255 bits | 12 | sextic twist in Fp² | `e³` (see below) |
 | BLS12-461 | y² = x³ + 4 | 461 bits | 308 bits | 12 | sextic twist in Fp² | `e³` |
 | BN-462 | y² = x³ − 4 | 462 bits | 462 bits | 12 | sextic twist in Fp² | `e` exactly |
-| KSS16 | y² = x³ + x | 339 bits | 263 bits | 16 | quartic twist E′(Fp⁴), y² = x³ + v⁻¹ x, embedded into E(Fp16) | `e` exactly, ate over t−1 |
+| KSS16 | y² = x³ + x | 339 bits | 263 bits | 16 | quartic twist E′(Fp⁴), y² = x³ + v⁻¹ x, embedded into E(Fp16) | `e` exactly (ate over t−1, plus 35-bit optimal ate) |
 
 **On BLS12 the pairing returns `e³`, not `e`.** That is a property of the
 standard final-exponentiation chain, which RELIC and the original library also
@@ -197,13 +197,17 @@ does not divide 16 — so the Fp2 twist API used by BLS12/BN does not apply.
 It does have a quartic twist over Fp⁴ = Fp[v]/(v⁴ − 2) (v = w⁴, since
 16/4 = 4): E′: y² = x³ + v⁻¹ x (v⁻¹ = ½ v³) embeds into E(Fp16) by
 ψ(x, y) = (x·w², y·w³) onto G2 = ker(π − [p]) ⊂ E(Fp16)[r], where G2 points
-are currently stored. The pairing itself runs directly in E(Fp16): the API is
-`kss16_pairing` / `kss16_tate_pairing` in
+are currently stored. Both the plain ate pairing (`kss16_pairing`, loop t − 1)
+and Vercauteren's 35-bit optimal ate pairing (`kss16_opt_ate_pairing`, via
+x + p − 2p⁵ ≡ 0 mod r) execute their Miller loops and 35-bit + 2-descent G2
+subgroup checks in homogeneous projective coordinates on E′(Fp⁴) with sparse
+line evaluation, in
 [`include/elips/kss16_pairing.h`](include/elips/kss16_pairing.h), with the Fp16
-tower in [`include/elips/fp16.h`](include/elips/fp16.h); `elips/pairing.h`
-includes it transparently. The ate loop runs over t − 1 and the final
-exponentiation is (p¹⁶ − 1)/r, split as (p⁸ − 1) times a precomputed hard
-exponent. All curve constants live in
+4-level Karatsuba tower in [`include/elips/fp16.h`](include/elips/fp16.h);
+`elips/pairing.h` includes it transparently. The final exponentiation
+(p¹⁶ − 1)/r splits as (p⁸ − 1) times an 8-stream base-p Frobenius Shamir
+multi-exponentiation with 36-multiply cyclotomic squarings. All curve constants
+live in
 [`include/elips/kss16_params.h`](include/elips/kss16_params.h) and were
 verified against an independent Python oracle.
 

@@ -17,6 +17,7 @@ placeholders that tools/kss16_gen overwrites with the verified values.
 
 Run:  python3 tools/reference/gen_kss16_params.py
 """
+import math
 import os
 import sys
 
@@ -151,21 +152,55 @@ def check():
     assert lhs16 == rhs16, "quartic twist psi(x,y) = (x w^2, y w^3) check failed"
     # eigenvalue relations mod r used by the subgroup test
     assert (T - P) % R == 1, "t - p == 1 mod r (KSS16-specific)"
+    # Optimal ate Frobenius relation: x + p - 2 p^5 == 0 (mod r) identically!
+    assert (X + P - 2 * (P ** 5)) % R == 0, "x + p - 2 p^5 != 0 mod r"
+    # p^8 Frobenius on Fp16 is negation of odd w-powers: G8[i] = (-1)^i mod p.
+    for i in range(16):
+        assert G8[i] == (1 if i % 2 == 0 else P - 1)
+    # Twist Fp4 = Fp[v]/(v^4 - 2) (v = w^4) skew-Frobenius constants:
+    # Since p = 13 = 1 (mod 4), (v^i)^p = 2^(i*(p-1)/4) * v^i, and
+    # (w^2)^p = 2^(2q + 1) * v^2 * w^2, (w^3)^p = 2^(3q + 2) * v * w^3.
+    fro4_c = [pow(2, i * (P - 1) // 4, P) for i in range(4)]
+    for i in range(4):
+        assert G[4 * i] == fro4_c[i] and ((4 * i * pm) % 16) == 4 * i
+    gam_x_c = pow(2, 2 * q + 1, P)
+    gam_y_c = pow(2, 3 * q + 2, P)
+    assert ppow(basis(2), P)[10] == gam_x_c
+    assert ppow(basis(3), P)[7] == gam_y_c
+    # Base-p decomposition of hard = (p^8 + 1)/r = sum_{i=0..7} h_i p^i, 0 <= h_i < p
+    hard_val = (P ** 8 + 1) // R
+    hard_bp = []
+    rem_h = hard_val
+    for _ in range(8):
+        hard_bp.append(rem_h % P)
+        rem_h //= P
+    assert rem_h == 0
+    assert sum(hard_bp[i] * (P ** i) for i in range(8)) == hard_val
+    # Closed-form divisor exponent ratio: e_opt(P, Q) == e_ate(P, Q)^opt_ratio
+    E_full = (P ** 16 - 1) // R
+    c_tr = (16 * pow(P, 15, R) * pow(E_full % R, -1, R)) % R
+    m_ate = ((T - 1) - P) // R
+    m_opt = (X + P - 2 * (P ** 5)) // R
+    exp_ate = (1 + m_ate * c_tr) % R
+    exp_opt = (10 * pow(P, 4, R) - 1 + m_opt * c_tr) % R
+    opt_ratio = (exp_opt * pow(exp_ate, -1, R)) % R
+    assert opt_ratio != 0 and math.gcd(opt_ratio, R) == 1
     # FP_INV_FIX closes the 2^62 vs 2^64 gap in fp.c's divstep inversion.
     # fp.c runs INV_BLOCKS = ceil(3*FP_BITS/62) blocks; per block d,e get one
     # Montgomery step (factor R^-1 = 2^-64) while f,g shift by 2^-62, so the
     # total gap is 2^(2*INV_BLOCKS) and the fix in Montgomery form is
     # R * 2^(2*INV_BLOCKS) mod p  (verified against fp_params.h for BLS12-381:
     # FP_BITS=381 -> 19 blocks -> plain 2^422, matching the shipped header).
-    import math
     fp_bits = (P.bit_length())
     inv_blocks = math.ceil(3 * fp_bits / 62)
     inv_fix = pow(2, W * NLIMB + 2 * inv_blocks, P)
-    return pm, q, cw, G, G2, G8, psix, psiy, inv_fix
+    return (pm, q, cw, G, G2, G8, psix, psiy, inv_fix,
+            fro4_c, gam_x_c, gam_y_c, hard_bp, opt_ratio)
 
 
 def main():
-    pm, q, cw, G, G2, G8, psix, psiy, inv_fix = check()
+    (pm, q, cw, G, G2, G8, psix, psiy, inv_fix,
+     fro4_c, gam_x_c, gam_y_c, hard_bp, opt_ratio) = check()
 
     R2 = pow(2 ** (W * NLIMB), 2, P)
     R1 = pow(2 ** (W * NLIMB), 1, P)
@@ -178,6 +213,16 @@ def main():
     top = max(i for i, d in enumerate(digits) if d != 0)
     assert sum(d * 2 ** k for k, d in enumerate(digits)) == m
     loop_arr = ", ".join("%d" % d for d in digits[:top + 1])
+
+    x_digits = naf(X)
+    x_top = max(i for i, d in enumerate(x_digits) if d != 0)
+    assert sum(d * 2 ** k for k, d in enumerate(x_digits)) == X
+    x_loop_arr = ", ".join("%d" % d for d in x_digits[:x_top + 1])
+
+    pm1_half = (P - 1) // 2
+    fro4_block = SEP.join("{ " + limbs(mont(fro4_c[i])) + " }" for i in range(4))
+    hard_bp_max_bits = max(d.bit_length() for d in hard_bp)
+    hard_bp_block = SEP.join("{ " + limbs(hard_bp[i]) + " }" for i in range(8))
 
     easy = P ** 8 - 1
     hard = (P ** 8 + 1) // R
@@ -282,18 +327,45 @@ static const limb_t ELIPS_TRACE[{NLIMB}] = {{
 }};
 
 /* Plain ate Miller loop parameter m = t - 1 (170 bits), NAF digits little-endian.
- * No single Frobenius power p^j mod r is shorter (p^8 = -1 mod r), though
- * Vercauteren's multi-power optimal ate lattice reaches ~33 bits; Hess's
- * theorem gives non-degeneracy on ker(pi - [p]) because t - 1 = p mod r. */
+ * No single Frobenius power p^j mod r is shorter (p^8 = -1 mod r), while
+ * Vercauteren's multi-power optimal ate pairing uses x + p - 2 p^5 = 0 (mod r)
+ * over ELIPS_X_LOOP below (35 bits, 5 non-zero NAF digits). */
 #define ELIPS_LOOP_TOP     {top}
 static const signed char ELIPS_LOOP[{top+1}] = {{ {loop_arr} }};
 
+/* Optimal ate Miller loop parameter x (35 bits), NAF digits little-endian,
+ * exploiting x + p - 2 p^5 = 0 (mod r). */
+#define ELIPS_X_LOOP_TOP   {x_top}
+static const signed char ELIPS_X_LOOP[{x_top+1}] = {{ {x_loop_arr} }};
+
+/* Exact divisor exponent ratio relating optimal ate and plain ate pairings:
+ *   kss16_opt_ate_pairing(P, Q) == kss16_pairing(P, Q)^ELIPS_OPT_ATE_RATIO. */
+#define ELIPS_OPT_ATE_RATIO_BITS {opt_ratio.bit_length()}
+static const limb_t ELIPS_OPT_ATE_RATIO[{NLIMB}] = {{
+        {limbs(opt_ratio)}
+}};
+
+/* (p - 1)/2 (plain limbs), used for the Fp Euler quadratic-character check in
+ * the 2-descent G2 subgroup test on E'(Fp4). */
+#define ELIPS_PM1_HALF_BITS {pm1_half.bit_length()}
+static const limb_t ELIPS_PM1_HALF[{NLIMB}] = {{
+        {limbs(pm1_half)}
+}};
+
 /* Final exponentiation (p^16-1)/r = (p^8-1) * (p^8+1)/r, split easy/hard.
- * The easy part p^8-1 is done as fro8(f) * f^-1, not by exponentiation. */
+ * The easy part p^8-1 is done as fro8(f) * f^-1.  The hard exponent h =
+ * (p^8+1)/r is stored both flat (ELIPS_HARD_EXP, for reference cross-checks)
+ * and decomposed in base p as h = sum_{{i=0..7}} ELIPS_HARD_BASE_P[i] * p^i
+ * (plain limbs, <= {hard_bp_max_bits} bits each) for 8-way Frobenius Shamir
+ * multi-exponentiation with 36-mul cyclotomic squarings. */
 #define ELIPS_HARD_BITS    {hard.bit_length()}
 #define ELIPS_HARD_LIMBS   {hhl}
 static const limb_t ELIPS_HARD_EXP[{hhl}] = {{
         {limbs(hard, hhl)}
+}};
+#define ELIPS_HARD_BASE_P_BITS {hard_bp_max_bits}
+static const limb_t ELIPS_HARD_BASE_P[8][{NLIMB}] = {{
+        {hard_bp_block}
 }};
 
 /* Frobenius on Fp16 = Fp[w]/(w^16-2): p = 16*{q} + {pm}, so
@@ -329,6 +401,21 @@ static const limb_t PSI_X[16][{NLIMB}] = {{
 }};
 static const limb_t PSI_Y[16][{NLIMB}] = {{
         {psi_y_block}
+}};
+
+/* Skew-Frobenius pi_tilde = psi^-1 o pi_p o psi on E'(Fp4):
+ *   (v^i)^p = ELIPS_TWIST_FRO_C[i] * v^i  (since p = 13 = 1 mod 4),
+ *   pi_tilde(x, y) = (fro4(x) * ELIPS_TWIST_GAMMA_X_C * v^2,
+ *                     fro4(y) * ELIPS_TWIST_GAMMA_Y_C * v).
+ * All stored in Montgomery form. */
+static const limb_t ELIPS_TWIST_FRO_C[4][{NLIMB}] = {{
+        {fro4_block}
+}};
+static const limb_t ELIPS_TWIST_GAMMA_X_C[{NLIMB}] = {{
+        {limbs(mont(gam_x_c))}
+}};
+static const limb_t ELIPS_TWIST_GAMMA_Y_C[{NLIMB}] = {{
+        {limbs(mont(gam_y_c))}
 }};
 
 /* Closes the 2^62 vs 2^64 gap in the divstep inversion (same role as

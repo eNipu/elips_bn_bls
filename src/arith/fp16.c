@@ -31,7 +31,29 @@
  * kss16_params.h (ELIPS_FRO_G).
  */
 #include "elips/fp16.h"
+#include "arith/ct.h"
 #include <string.h>
+
+/* Branchless division by 2 mod p in Montgomery form: (a + (a odd ? p : 0)) >> 1.
+ * KSS16 has FP_BITS = 339 < 64*6 - 1, so a + p never overflows limb 5. */
+static inline void fp_hlv_local(fp_t r, const fp_t a)
+{
+    limb_t mask = ct_mask((limb_t)0 - (a[0] & (limb_t)1));
+    limb_t tmp[FP_LIMBS];
+    limb_t carry = 0;
+    for (int i = 0; i < FP_LIMBS; i++) {
+        limb_t m = FP_MODULUS[i] & mask;
+        limb_t s1 = a[i] + m;
+        limb_t c1 = (s1 < a[i]);
+        limb_t s2 = s1 + carry;
+        limb_t c2 = (s2 < s1);
+        tmp[i] = s2;
+        carry = c1 | c2;
+    }
+    for (int i = 0; i < FP_LIMBS - 1; i++)
+        r[i] = (tmp[i] >> 1) | (tmp[i + 1] << 63);
+    r[FP_LIMBS - 1] = (tmp[FP_LIMBS - 1] >> 1) | (carry << 63);
+}
 
 /* 4-bit bit-reversal mapping tower leaves to flat w^k exponents. */
 static const unsigned char TOWER_IDX[16] = {
@@ -301,10 +323,16 @@ void fp16_frobenius2(fp16_t r, const fp16_t a)
     fp16_copy(r, t);
 }
 
+/* p^8 Frobenius on Fp[w]/(w^16 - 2): w^(2k) is fixed and w^(2k+1) -> -w^(2k+1)
+ * since 2^((p^8 - 1)/16) = -1 (mod p).  Zero multiplications. */
 void fp16_frobenius8(fp16_t r, const fp16_t a)
 {
-    for (int i = 0; i < 16; i++)
-        fp_mul(r[i], a[i], ELIPS_FRO8_G[i]);
+    for (int i = 0; i < 16; i += 2) {
+        fp_t odd;
+        fp_copy(r[i], a[i]);
+        fp_neg(odd, a[i + 1]);
+        fp_copy(r[i + 1], odd);
+    }
 }
 
 /* N_{Fp16/Fp2}(a) = prod_{j=0..7} a^(p^(2j)) in Fp2 = Fp[w^8], evaluated by
@@ -364,4 +392,178 @@ void fp16_mul_psi_y(fp16_t r, const fp16_t a)
     fp_add(t[2], a[15], a[15]);
     for (int i = 3; i < 16; i++) fp_copy(t[i], a[i - 3]);
     fp16_copy(r, t);
+}
+
+/* --- Cyclotomic squaring & sparse Miller line product --------------------- */
+
+/* 3-bit bit-reversal mapping z^k (k = 0..7, z = w^2) to t8 tower indices. */
+static const unsigned char REV3[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+
+/* For a = A + B w in G_{Phi_16}(p), a * fro8(a) = A^2 - z B^2 = 1, so
+ * B^2 = z^-1 (A^2 - 1) with z^-1 = 1/2 z^7, and
+ *   a^2 = (2 A^2 - 1) + ((A + B)^2 - A^2 - B^2) w.
+ * Cost: 2 t8_sqr = 36 fp_mul (vs 54 for fp16_sqr). */
+void fp16_sqr_cyc(fp16_t r, const fp16_t a)
+{
+    fp_t ta[16], tr[16], s0[8], sum[8], s2[8], b2[8], d0;
+    to_tower(ta, a);
+    t8_sqr(s0, ta);
+    t8_add(sum, ta, ta + 8);
+    t8_sqr(s2, sum);
+
+    /* b2 = z^-1 * (s0 - 1): z^k gets coeff of z^(k+1) for k < 7, z^7 gets (s0[0]-1)/2. */
+    fp_sub(d0, s0[0], FP_ONE);
+    for (int k = 0; k < 7; k++)
+        fp_copy(b2[REV3[k]], s0[REV3[k + 1]]);
+    fp_hlv_local(b2[REV3[7]], d0);
+
+    /* new_A = 2 s0 - 1; new_B = s2 - s0 - b2. */
+    t8_add(tr, s0, s0);
+    fp_sub(tr[0], tr[0], FP_ONE);
+    t8_sub(tr + 8, s2, s0);
+    t8_sub(tr + 8, tr + 8, b2);
+    from_tower(r, tr);
+}
+
+/* Convert between natural Fp4 monomial order (c0 + c1 v + c2 v^2 + c3 v^3)
+ * and t4 tower order (c0, c2, c1, c3). */
+static inline void f4_to_t4(fp_t dst[4], const fp16_f4_t src)
+{
+    fp_copy(dst[0], src[0]);
+    fp_copy(dst[1], src[2]);
+    fp_copy(dst[2], src[1]);
+    fp_copy(dst[3], src[3]);
+}
+
+static inline void t4_to_f4(fp16_f4_t dst, const fp_t src[4])
+{
+    fp_copy(dst[0], src[0]);
+    fp_copy(dst[1], src[2]);
+    fp_copy(dst[2], src[1]);
+    fp_copy(dst[3], src[3]);
+}
+
+/* f * (l0 + l1*w + l3*w^3): in Fp8[w]/(w^2 - z), the line's even part is
+ * l0 + 0*z in Fp4 and its odd part is l1 + l3*z in Fp8.  18 + 27 + 27 = 72 fp_mul. */
+void fp16_mul_sparse_013(fp16_t r, const fp16_t f,
+                         const fp16_f4_t l0, const fp16_f4_t l1,
+                         const fp16_f4_t l3)
+{
+    fp_t tf[16], tr[16], tl0[4], tl_odd[8];
+    fp_t m0[8], m1[8], s0[8], s1[8], m2[8], tz[8];
+    to_tower(tf, f);
+    f4_to_t4(tl0, l0);
+    f4_to_t4(tl_odd, l1);
+    f4_to_t4(tl_odd + 4, l3);
+
+    t4_mul(m0,     tf,     tl0);
+    t4_mul(m0 + 4, tf + 4, tl0);
+    t8_mul(m1, tf + 8, tl_odd);
+
+    t8_add(s0, tf, tf + 8);
+    t4_add(s1, tl0, tl_odd);
+    for (int i = 0; i < 4; i++) fp_copy(s1[4 + i], tl_odd[4 + i]);
+    t8_mul(m2, s0, s1);
+
+    t8_mul_xi(tz, m1);
+    t8_add(tr, m0, tz);
+    t8_sub(m2, m2, m0);
+    t8_sub(tr + 8, m2, m1);
+    from_tower(r, tr);
+}
+
+/* --- Fp4 = Fp[v]/(v^4 - 2) subfield operations ---------------------------- */
+
+void fp16_f4_set_zero(fp16_f4_t r)
+{
+    for (int i = 0; i < 4; i++) fp_set_zero(r[i]);
+}
+
+void fp16_f4_set_one(fp16_f4_t r)
+{
+    fp16_f4_set_zero(r);
+    fp_set_one(r[0]);
+}
+
+void fp16_f4_copy(fp16_f4_t r, const fp16_f4_t a)
+{
+    for (int i = 0; i < 4; i++) fp_copy(r[i], a[i]);
+}
+
+int fp16_f4_is_zero(const fp16_f4_t a)
+{
+    int z = 1;
+    for (int i = 0; i < 4; i++) z &= fp_is_zero(a[i]);
+    return z;
+}
+
+int fp16_f4_eq(const fp16_f4_t a, const fp16_f4_t b)
+{
+    int e = 1;
+    for (int i = 0; i < 4; i++) e &= fp_eq(a[i], b[i]);
+    return e;
+}
+
+void fp16_f4_add(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b)
+{
+    for (int i = 0; i < 4; i++) fp_add(r[i], a[i], b[i]);
+}
+
+void fp16_f4_sub(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b)
+{
+    for (int i = 0; i < 4; i++) fp_sub(r[i], a[i], b[i]);
+}
+
+void fp16_f4_neg(fp16_f4_t r, const fp16_f4_t a)
+{
+    for (int i = 0; i < 4; i++) fp_neg(r[i], a[i]);
+}
+
+void fp16_f4_hlv(fp16_f4_t r, const fp16_f4_t a)
+{
+    for (int i = 0; i < 4; i++) fp_hlv_local(r[i], a[i]);
+}
+
+void fp16_f4_mul_fp(fp16_f4_t r, const fp16_f4_t a, const fp_t s)
+{
+    for (int i = 0; i < 4; i++) fp_mul(r[i], a[i], s);
+}
+
+/* (a0 + a1 v + a2 v^2 + a3 v^3) * v^-1 = a1 + a2 v + a3 v^2 + (a0/2) v^3. */
+void fp16_f4_mul_vinv(fp16_f4_t r, const fp16_f4_t a)
+{
+    fp_t top;
+    fp_hlv_local(top, a[0]);
+    fp_copy(r[0], a[1]);
+    fp_copy(r[1], a[2]);
+    fp_copy(r[2], a[3]);
+    fp_copy(r[3], top);
+}
+
+void fp16_f4_mul(fp16_f4_t r, const fp16_f4_t a, const fp16_f4_t b)
+{
+    fp_t ta[4], tb[4], tr[4];
+    f4_to_t4(ta, a);
+    f4_to_t4(tb, b);
+    t4_mul(tr, ta, tb);
+    t4_to_f4(r, tr);
+}
+
+void fp16_f4_sqr(fp16_f4_t r, const fp16_f4_t a)
+{
+    fp_t ta[4], tr[4];
+    f4_to_t4(ta, a);
+    t4_sqr(tr, ta);
+    t4_to_f4(r, tr);
+}
+
+void fp16_f4_norm_fp(fp_t r, const fp16_f4_t a)
+{
+    fp_t ta[4], n2[2], s0, s1, two_s1;
+    f4_to_t4(ta, a);
+    t4_norm(n2, ta);
+    fp_sqr(s0, n2[0]);
+    fp_sqr(s1, n2[1]);
+    fp_add(two_s1, s1, s1);
+    fp_sub(r, s0, two_s1);
 }

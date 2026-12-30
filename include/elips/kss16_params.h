@@ -103,14 +103,47 @@ static const limb_t ELIPS_TRACE[6] = {
 };
 
 /* Plain ate Miller loop parameter m = t - 1 (170 bits), NAF digits little-endian.
- * No single Frobenius power p^j mod r is shorter (p^8 = -1 mod r), though
- * Vercauteren's multi-power optimal ate lattice reaches ~33 bits; Hess's
- * theorem gives non-degeneracy on ker(pi - [p]) because t - 1 = p mod r. */
+ * No single Frobenius power p^j mod r is shorter (p^8 = -1 mod r), while
+ * Vercauteren's multi-power optimal ate pairing uses x + p - 2 p^5 = 0 (mod r)
+ * over ELIPS_X_LOOP below (35 bits, 5 non-zero NAF digits). */
 #define ELIPS_LOOP_TOP     170
 static const signed char ELIPS_LOOP[171] = { 1, 0, 0, -1, 0, -1, 0, -1, 0, -1, 0, 0, -1, 0, 1, 0, 0, -1, 0, -1, 0, -1, 0, 0, -1, 0, 1, 0, -1, 0, -1, 0, -1, 0, 1, 0, 0, 1, 0, 0, 1, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, -1, 0, 1, 0, 0, 0, -1, 0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, -1, 0, -1, 0, 1, 0, 0, 1, 0, 1, 0, -1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 0, 1, 0, 1, 0, -1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 1 };
 
+/* Optimal ate Miller loop parameter x (35 bits), NAF digits little-endian,
+ * exploiting x + p - 2 p^5 = 0 (mod r). */
+#define ELIPS_X_LOOP_TOP   35
+static const signed char ELIPS_X_LOOP[36] = { 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 1 };
+
+/* Exact divisor exponent ratio relating optimal ate and plain ate pairings:
+ *   kss16_opt_ate_pairing(P, Q) == kss16_pairing(P, Q)^ELIPS_OPT_ATE_RATIO. */
+#define ELIPS_OPT_ATE_RATIO_BITS 262
+static const limb_t ELIPS_OPT_ATE_RATIO[6] = {
+        UINT64_C(0x1284f56e3b3a9ea0),
+        UINT64_C(0xb06ff6f426c04e12),
+        UINT64_C(0x1be945d61eb22256),
+        UINT64_C(0x0ef33d29165815c1),
+        UINT64_C(0x0000000000000025),
+        UINT64_C(0x0000000000000000)
+};
+
+/* (p - 1)/2 (plain limbs), used for the Fp Euler quadratic-character check in
+ * the 2-descent G2 subgroup test on E'(Fp4). */
+#define ELIPS_PM1_HALF_BITS 338
+static const limb_t ELIPS_PM1_HALF[6] = {
+        UINT64_C(0x060e235618239686),
+        UINT64_C(0xafd08346b7ed3db2),
+        UINT64_C(0xcdb6a63ec023e484),
+        UINT64_C(0x6ace78820a20a9b1),
+        UINT64_C(0x78b7a904c25c96b1),
+        UINT64_C(0x00000000000232eb)
+};
+
 /* Final exponentiation (p^16-1)/r = (p^8-1) * (p^8+1)/r, split easy/hard.
- * The easy part p^8-1 is done as fro8(f) * f^-1, not by exponentiation. */
+ * The easy part p^8-1 is done as fro8(f) * f^-1.  The hard exponent h =
+ * (p^8+1)/r is stored both flat (ELIPS_HARD_EXP, for reference cross-checks)
+ * and decomposed in base p as h = sum_{i=0..7} ELIPS_HARD_BASE_P[i] * p^i
+ * (plain limbs, <= 339 bits each) for 8-way Frobenius Shamir
+ * multi-exponentiation with 36-mul cyclotomic squarings. */
 #define ELIPS_HARD_BITS    2443
 #define ELIPS_HARD_LIMBS   39
 static const limb_t ELIPS_HARD_EXP[39] = {
@@ -153,6 +186,57 @@ static const limb_t ELIPS_HARD_EXP[39] = {
         UINT64_C(0xa62e5c2b4018e133),
         UINT64_C(0xc5c80cb177fe123a),
         UINT64_C(0x00000000000005ce)
+};
+#define ELIPS_HARD_BASE_P_BITS 339
+static const limb_t ELIPS_HARD_BASE_P[8][6] = {
+        { UINT64_C(0xfcbdf327ba017ce7),
+        UINT64_C(0x8511196807755bac),
+        UINT64_C(0x55c5d0179977bf19),
+        UINT64_C(0x977d90effcb3eb58),
+        UINT64_C(0xef8b8e999c974b69),
+        UINT64_C(0x00000000000465d6) },
+        { UINT64_C(0xd6bc804ac47b822f),
+        UINT64_C(0xcba96d5ea74193f8),
+        UINT64_C(0x6a4b0feed4de2e1f),
+        UINT64_C(0x17a89ac9034420ec),
+        UINT64_C(0x00000000005e3d8e),
+        UINT64_C(0x0000000000000000) },
+        { UINT64_C(0x781d2f85dbdc7e48),
+        UINT64_C(0x4edf7a11e3f4c2d7),
+        UINT64_C(0x7ac45c6869aa6102),
+        UINT64_C(0x0016703ad4d4fff0),
+        UINT64_C(0x0000000000000000),
+        UINT64_C(0x0000000000000000) },
+        { UINT64_C(0x3c85a08c9717158d),
+        UINT64_C(0xd6cbd355956560df),
+        UINT64_C(0x01ab8a0d58d777b8),
+        UINT64_C(0xd59cf10414314c55),
+        UINT64_C(0xf16f520984b92d62),
+        UINT64_C(0x00000000000465d6) },
+        { UINT64_C(0x1b124c35cfcb2d88),
+        UINT64_C(0x23b55fb96800314b),
+        UINT64_C(0x1a67939bad983f93),
+        UINT64_C(0x3eae8274ca279d90),
+        UINT64_C(0xf1175d0c71ca4a1e),
+        UINT64_C(0x00000000000465d6) },
+        { UINT64_C(0xb39fa992ee6c08d0),
+        UINT64_C(0x38eaa7da9126ae25),
+        UINT64_C(0x0db3e1e9b9c972d1),
+        UINT64_C(0xb61177f80fe67cd3),
+        UINT64_C(0xf16f5209843b85fa),
+        UINT64_C(0x00000000000465d6) },
+        { UINT64_C(0xc2f8eaf947b58c9b),
+        UINT64_C(0x9dbea066d753147f),
+        UINT64_C(0xf588b8d0d354c204),
+        UINT64_C(0x002ce075a9a9ffe0),
+        UINT64_C(0x0000000000000000),
+        UINT64_C(0x0000000000000000) },
+        { UINT64_C(0x725775bc08577bf4),
+        UINT64_C(0x0000000000000bf6),
+        UINT64_C(0x0000000000000000),
+        UINT64_C(0x0000000000000000),
+        UINT64_C(0x0000000000000000),
+        UINT64_C(0x0000000000000000) }
 };
 
 /* Frobenius on Fp16 = Fp[w]/(w^16-2): p = 16*38476461376917196906379138671965214879006722896763132406746264677203544338914681408314290870327472848 + 13, so
@@ -668,6 +752,54 @@ static const limb_t PSI_Y[16][6] = {
         UINT64_C(0x0000000000000000),
         UINT64_C(0x0000000000000000),
         UINT64_C(0x0000000000000000) }
+};
+
+/* Skew-Frobenius pi_tilde = psi^-1 o pi_p o psi on E'(Fp4):
+ *   (v^i)^p = ELIPS_TWIST_FRO_C[i] * v^i  (since p = 13 = 1 mod 4),
+ *   pi_tilde(x, y) = (fro4(x) * ELIPS_TWIST_GAMMA_X_C * v^2,
+ *                     fro4(y) * ELIPS_TWIST_GAMMA_Y_C * v).
+ * All stored in Montgomery form. */
+static const limb_t ELIPS_TWIST_FRO_C[4][6] = {
+        { UINT64_C(0x4873a1106f34f287),
+        UINT64_C(0x4c6914ccf8204678),
+        UINT64_C(0x41113b24b254f3df),
+        UINT64_C(0x7a319a45644d8002),
+        UINT64_C(0xf60339c53529be2b),
+        UINT64_C(0x0000000000045ce6) },
+        { UINT64_C(0x7452c66c014d5855),
+        UINT64_C(0x21c7be6fc919bc63),
+        UINT64_C(0x28095ffde8fe1d3b),
+        UINT64_C(0x15285965f347dfcb),
+        UINT64_C(0x134f25276efbbd72),
+        UINT64_C(0x000000000001f564) },
+        { UINT64_C(0xc3a8a59bc1123a86),
+        UINT64_C(0x1337f1c077ba34eb),
+        UINT64_C(0x5a5c1158cdf2d52a),
+        UINT64_C(0x5b6b56beaff3d361),
+        UINT64_C(0xfb6c18444f8f6f37),
+        UINT64_C(0x00000000000008ef) },
+        { UINT64_C(0x97c980402ef9d4b8),
+        UINT64_C(0x3dd9481da6c0bf00),
+        UINT64_C(0x7363ec7f9749abce),
+        UINT64_C(0xc074979e20f97398),
+        UINT64_C(0xde202ce215bd6ff0),
+        UINT64_C(0x0000000000027072) }
+};
+static const limb_t ELIPS_TWIST_GAMMA_X_C[6] = {
+        UINT64_C(0xde6333be3841256e),
+        UINT64_C(0x3718699e609d016d),
+        UINT64_C(0xb48d4d914da9888d),
+        UINT64_C(0xc7acf9d5abcaafe6),
+        UINT64_C(0x84a92f765212bdce),
+        UINT64_C(0x0000000000032925)
+};
+static const limb_t ELIPS_TWIST_GAMMA_Y_C[6] = {
+        UINT64_C(0x662f2a2e52793d3b),
+        UINT64_C(0x19f972767a7e3527),
+        UINT64_C(0x9e52ba840ced3f93),
+        UINT64_C(0x6a8f463767ca18b4),
+        UINT64_C(0x85b7af4db4ef63eb),
+        UINT64_C(0x000000000003b1ca)
 };
 
 /* Closes the 2^62 vs 2^64 gap in the divstep inversion (same role as
