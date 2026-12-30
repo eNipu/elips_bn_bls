@@ -100,6 +100,11 @@ ASM_SOURCES = [
     _rel("src", "arith", "fp6_comb_x2_x86_64.S"),
     _rel("src", "arith", "fp12_line_comb_x2_x86_64.S"),
     _rel("src", "arith", "fp_mul_aarch64.S"),
+    _rel("src", "arith", "fp_addsub_aarch64.S"),
+    _rel("src", "arith", "fp_lazy_aarch64.S"),
+    _rel("src", "arith", "fp2_mulx2_aarch64.S"),
+    _rel("src", "arith", "fp6_comb_x2_aarch64.S"),
+    _rel("src", "arith", "fp12_line_comb_x2_aarch64.S"),
 ]
 
 # Exactly the public surface of include/elips/bls.h. Written out rather than

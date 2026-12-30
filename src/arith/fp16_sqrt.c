@@ -129,7 +129,7 @@ int fp16_sqrt(fp16_t r, const fp16_t a)
     limb_t Qp1[WP];
     memcpy(Qp1, Q, sizeof Qp1);
     limb_t carry = 1;
-    for (int i = 0; i < WP && carry; i++) {
+    for (int i = 0; i < WP; i++) {
         limb_t s = Qp1[i] + carry;
         carry = (s < Qp1[i]) ? 1 : 0;
         Qp1[i] = s;

@@ -1,5 +1,9 @@
 /*
- * Montgomery arithmetic over fixed-width limb arrays. See include/elips/fp.h.
+ * Montgomery arithmetic over fixed-width limb arrays. See include/elips/fp.h
+ * and MATHEMATICS.md Section 2 for the progressive derivations (CIOS spare-bit
+ * no-overflow theorem, batched 62-step Bernstein-Yang divsteps, FP_INV_FIX
+ * scaling, and constant-time mask barriers) alongside the Python reference
+ * models in tools/reference/elips_ref.py and tools/reference/divstep_ref.py.
  *
  * The multiply uses CIOS (Coarsely Integrated Operand Scanning) from Koc, Acar
  * and Kaliski, "Analyzing and Comparing Montgomery Multiplication Algorithms".
@@ -87,36 +91,57 @@ void fp_sub_portable(fp_t r, const fp_t a, const fp_t b)
     fp_cselect(r, fixed, t, (limb_t)0 - borrow);
 }
 
-/* Modular add and subtract, x86-64 assembly where there is any.
+/* Modular add and subtract, x86-64 and AArch64 assembly where available.
  *
  * SEPARATE FROM THE fp_mul DISPATCH ABOVE, and the difference is the point.
- * fp_mul needs mulx, adcx and adox, none of which is baseline, so it asks
- * CPUID. These need only adc, sbb and cmov, which every x86-64 has. Gating
- * them behind the same BMI2+ADX test would disable them on exactly the older
- * machines that also lose the fast multiply.
+ * On x86-64, fp_mul needs mulx, adcx and adox (CPUID-gated), while add/sub
+ * need only baseline adc, sbb and cmov. On AArch64, adds/adcs, subs/sbcs and
+ * csel/csetm are likewise baseline ARMv8-A.
  *
  * Why they were worth writing: the portable versions above make three passes
  * over the limbs and build the carry chain out of comparisons, because C has
- * no adc. That is 24.18 cycles for a 384-bit modular add against 70.21 for a
- * whole Montgomery multiply, and a pairing spends more time adding than
- * multiplying. Issue #36 has the profile, #37 the change. */
-#if defined(__x86_64__) && !defined(__ILP32__) && !defined(ELIPS_NO_ASM_BUILD)
+ * no carry flag access. Issue #36 has the x86-64 profile, #37 the x86-64
+ * kernel, and fp_addsub_aarch64.S brings AArch64 to parity. */
+#if (FP_LIMBS == 6 || FP_LIMBS == 8) && !defined(ELIPS_NO_ASM_BUILD)
+#  if defined(__x86_64__) && !defined(__ILP32__)
+#    define ELIPS_FP_ADDSUB_X86_64 1
+#  elif defined(__aarch64__) || defined(__arm64__)
+#    define ELIPS_FP_ADDSUB_AARCH64 1
+#  endif
+#endif
+
+#if defined(ELIPS_FP_ADDSUB_X86_64) || defined(ELIPS_FP_ADDSUB_AARCH64)
 #include <stdlib.h>
 
 #define ELIPS_FP_ADDSUB_DECL(fn) \
     void fn(limb_t *r, const limb_t *a, const limb_t *b, const limb_t *p)
 
+#if defined(ELIPS_FP_ADDSUB_X86_64)
 ELIPS_FP_ADDSUB_DECL(elips_fp_add_6_x86_64);
 ELIPS_FP_ADDSUB_DECL(elips_fp_sub_6_x86_64);
 ELIPS_FP_ADDSUB_DECL(elips_fp_add_8_x86_64);
 ELIPS_FP_ADDSUB_DECL(elips_fp_sub_8_x86_64);
-
-#if FP_LIMBS == 6
-#  define ELIPS_FP_ADD_ASM_FN elips_fp_add_6_x86_64
-#  define ELIPS_FP_SUB_ASM_FN elips_fp_sub_6_x86_64
+#  if FP_LIMBS == 6
+#    define ELIPS_FP_ADD_ASM_FN elips_fp_add_6_x86_64
+#    define ELIPS_FP_SUB_ASM_FN elips_fp_sub_6_x86_64
+#  else
+#    define ELIPS_FP_ADD_ASM_FN elips_fp_add_8_x86_64
+#    define ELIPS_FP_SUB_ASM_FN elips_fp_sub_8_x86_64
+#  endif
+#  define ELIPS_FP_ADDSUB_ASM_NAME "x86-64 adc/sbb/cmov"
 #else
-#  define ELIPS_FP_ADD_ASM_FN elips_fp_add_8_x86_64
-#  define ELIPS_FP_SUB_ASM_FN elips_fp_sub_8_x86_64
+ELIPS_FP_ADDSUB_DECL(elips_fp_add_6_aarch64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_sub_6_aarch64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_add_8_aarch64);
+ELIPS_FP_ADDSUB_DECL(elips_fp_sub_8_aarch64);
+#  if FP_LIMBS == 6
+#    define ELIPS_FP_ADD_ASM_FN elips_fp_add_6_aarch64
+#    define ELIPS_FP_SUB_ASM_FN elips_fp_sub_6_aarch64
+#  else
+#    define ELIPS_FP_ADD_ASM_FN elips_fp_add_8_aarch64
+#    define ELIPS_FP_SUB_ASM_FN elips_fp_sub_8_aarch64
+#  endif
+#  define ELIPS_FP_ADDSUB_ASM_NAME "aarch64 adds/sbcs/csel"
 #endif
 
 static int fp_addsub_use_asm = 1;
@@ -151,6 +176,7 @@ int fp_addsub_backend(void) { return fp_addsub_use_asm ? 1 : 0; }
 
 #else
 
+#define ELIPS_FP_ADDSUB_ASM_NAME "portable C"
 void fp_add(fp_t r, const fp_t a, const fp_t b) { fp_add_portable(r, a, b); }
 void fp_sub(fp_t r, const fp_t a, const fp_t b) { fp_sub_portable(r, a, b); }
 int  fp_addsub_backend(void) { return 0; }
@@ -159,7 +185,7 @@ int  fp_addsub_backend(void) { return 0; }
 
 const char *fp_addsub_backend_name(void)
 {
-    return fp_addsub_backend() ? "x86-64 adc/sbb/cmov" : "portable C";
+    return fp_addsub_backend() ? ELIPS_FP_ADDSUB_ASM_NAME : "portable C";
 }
 
 void fp_neg(fp_t r, const fp_t a)
@@ -670,7 +696,7 @@ void fp_inv(fp_t r, const fp_t a)
 
     /* f is now +-1; a negative one means d has the wrong sign. Select, because
      * the sign depends on the operand. */
-    limb_t neg = (limb_t)0 - (F[INV_N - 1] >> 63);
+    limb_t neg = ct_mask((limb_t)0 - (F[INV_N - 1] >> 63));
     fp_neg(nd, d);
     fp_cselect(d, nd, d, neg);
 
@@ -679,7 +705,7 @@ void fp_inv(fp_t r, const fp_t a)
     /* Zero has no inverse and fp_inv(0) is defined to be 0, selected rather
      * than branched for the same reason fp_mul has no early return. */
     fp_set_zero(zero);
-    fp_cselect(r, zero, out, (limb_t)0 - (limb_t)fp_is_zero(a));
+    fp_cselect(r, zero, out, ct_mask((limb_t)0 - (limb_t)fp_is_zero(a)));
 }
 
 /* Variable-time inversion, for values that are already public: a point being
@@ -811,9 +837,9 @@ static void modulus_shifted(limb_t *out, int add_one, int shift)
 
     if (add_one) {
         limb_t carry = 1;
-        for (int i = 0; i <= NLIMB && carry; i++) {
+        for (int i = 0; i <= NLIMB; i++) {
             t[i] += carry;
-            carry = (t[i] == 0);
+            carry &= (t[i] == 0);
         }
     }
 
@@ -851,7 +877,7 @@ int fp_sqrt(fp_t r, const fp_t a)
     int ok = fp_eq(chk, a);
 
     /* Branch-free: a non-residue yields zero, a residue yields the root. */
-    limb_t mask = (limb_t)0 - (limb_t)ok;
+    limb_t mask = ct_mask((limb_t)0 - (limb_t)ok);
     fp_t zero;
     fp_set_zero(zero);
     fp_cselect(r, c, zero, mask);

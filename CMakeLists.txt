@@ -123,11 +123,16 @@ set(ELIPS_ASM_FP_SOURCES
   src/arith/fp_mul_x86_64.S
   src/arith/fp_addsub_x86_64.S
   src/arith/fp_lazy_x86_64.S
-  src/arith/fp_mul_aarch64.S)
+  src/arith/fp_mul_aarch64.S
+  src/arith/fp_addsub_aarch64.S
+  src/arith/fp_lazy_aarch64.S)
 set(ELIPS_ASM_PAIRING_SOURCES
   src/arith/fp2_mulx2_x86_64.S
   src/arith/fp6_comb_x2_x86_64.S
-  src/arith/fp12_line_comb_x2_x86_64.S)
+  src/arith/fp12_line_comb_x2_x86_64.S
+  src/arith/fp2_mulx2_aarch64.S
+  src/arith/fp6_comb_x2_aarch64.S
+  src/arith/fp12_line_comb_x2_aarch64.S)
 list(APPEND ELIPS_ARITH_SOURCES
   ${ELIPS_ASM_FP_SOURCES} ${ELIPS_ASM_PAIRING_SOURCES})
 

@@ -1,6 +1,8 @@
 /*
  * Group law in JACOBIAN coordinates: x = X/Z^2, y = Y/Z^3, and the identity is
  * Z = 0. Included from ec_tmpl.h, and instantiated for both E(Fp) and E'(Fp2).
+ * See MATHEMATICS.md Section 4.1 for the algebraic derivation and tools/reference/
+ * elips_ref.py for the affine Python reference oracle.
  *
  * WHY, and what it costs. The doubling is 2M + 5S here against 4M + 5S for the
  * dedicated homogeneous form, and the doubling is 89% of ep2_in_subgroup and
@@ -79,7 +81,7 @@ void PT(add)(PTT *r, const PTT *p, const PTT *q)
     F(sub)(rr, s2, s1);
     F(add)(sx, u1, u2);
 
-    is_dbl = (limb_t)0 - (limb_t)(F(is_zero)(h) & F(is_zero)(rr));
+    is_dbl = ct_mask((limb_t)0 - (limb_t)(F(is_zero)(h) & F(is_zero)(rr)));
     F(cselect)(h,   dh,    h,   is_dbl);
     F(cselect)(rr,  dr,    rr,  is_dbl);
     F(cselect)(sx,  dsx,   sx,  is_dbl);
@@ -101,11 +103,11 @@ void PT(add)(PTT *r, const PTT *p, const PTT *q)
 
     /* Either input at infinity returns the other. Computed from the inputs,
      * and r is written only at the end, so r may alias p or q. */
-    p2inf = (limb_t)0 - (limb_t)F(is_zero)(q->z);
+    p2inf = ct_mask((limb_t)0 - (limb_t)F(is_zero)(q->z));
     F(cselect)(x3, p->x, x3, p2inf);
     F(cselect)(y3, p->y, y3, p2inf);
     F(cselect)(z3, p->z, z3, p2inf);
-    p1inf = (limb_t)0 - (limb_t)F(is_zero)(p->z);
+    p1inf = ct_mask((limb_t)0 - (limb_t)F(is_zero)(p->z));
     F(cselect)(x3, q->x, x3, p1inf);
     F(cselect)(y3, q->y, y3, p1inf);
     F(cselect)(z3, q->z, z3, p1inf);

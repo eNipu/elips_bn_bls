@@ -93,38 +93,106 @@ R64 = r"%r(?:[abcd]x|si|di|bp|sp|8|9|1[0-5])"
 SUBCMP = re.compile(rf"^(sub|sbb|cmp)\s+{R64},{R64}$")
 SIGN_JUMP = re.compile(r"^j(s|ns)\b")
 
+# AARCH64 SHAPES.
+#
+# ARM64 LLVM lowers unlaundered masked selects into four distinct shapes:
+#
+#   1. Materialised condition tested by fused test-and-branch (what clang arm64
+#      emits for src/arith/wide.c without ct_mask):
+#          cset   w10, lo
+#          ...
+#          tbnz   w10, #0x0, ...
+#
+#   2. Direct branch on bit 63 (the sign / borrow bit) of a 64-bit limb_t
+#      register (what clang arm64 emits for redc_lin inside fp_inv without
+#      ct_mask; 32-bit int loop counters test wN bit #0x1f instead):
+#          tbnz   x20, #0x3f, ...
+#
+#   3. 64-bit register subtract/compare followed by a sign branch (ARM64
+#      counterpart of x86-64 sub/sbb/cmp + js/jns):
+#          subs   x8, x8, x9
+#          b.mi   ...
+#
+#   4. Secret-dependent pointer csel followed by a load through that pointer
+#      (what clang arm64 emits for an unlaundered limb-array select, leaking
+#      which buffer was chosen through the data address / cache line):
+#          csel   x8, x2, x1, eq
+#          ldr    x9, [x8]
+ARM_CSET = re.compile(r"^cset\s+(w\d+),\s*[a-z]+$")
+ARM_TBZ0 = re.compile(r"^tbn?z\s+(w\d+),\s*#(?:0x0|0),")
+ARM_TBZ63 = re.compile(r"^tbn?z\s+x\d+,\s*#(?:0x3f|63),")
+ARM_SUBCMP64 = re.compile(r"^(subs|sbcs|cmp)\s+x\d+,\s*x\d+$")
+ARM_SIGN_BR = re.compile(r"^b\.(mi|pl)\b")
+ARM_PTR_CSEL = re.compile(r"^csel\s+(x\d+),\s*x\d+,\s*x\d+,\s*[a-z]+$")
+
 
 def scan(obj):
     out = subprocess.run(["objdump", "-d", obj], capture_output=True, text=True)
     if out.returncode != 0:
         return []
     hits, fn = [], None
-    window = []                      # (mnemonic, text) for the last two
+    window = []
     for line in out.stdout.splitlines():
         m = re.match(r"^[0-9a-f]+ <(.+)>:", line)
         if m:
-            fn, window = m.group(1), []
+            # Strip Mach-O's leading underscore so ALLOW names stay portable.
+            fn, window = m.group(1).lstrip("_"), []
             continue
         parts = line.split("\t")
-        if len(parts) < 3:
+        if len(parts) < 2:
             continue
-        ins = re.sub(r"\s+", " ", parts[2].strip())
+        # GNU objdump puts "addr:\thex bytes\tmnemonic args"; llvm-objdump
+        # (macOS) puts "addr: hexword\tmnemonic\targs".
+        if parts[0].rstrip().endswith(":"):
+            if len(parts) < 3:
+                continue
+            raw = " ".join(parts[2:])
+        elif re.match(r"^\s*[0-9a-f]+:\s+[0-9a-f]+", parts[0]):
+            raw = " ".join(parts[1:])
+        else:
+            continue
+        ins = re.sub(r"\s+", " ", raw.strip())
+        ins = re.sub(r"\s*;.*", "", ins)
         ins = re.sub(r"\s*<.*", "", ins)
         window.append(ins)
-        if len(window) > 3:
+        if len(window) > 14:
             window.pop(0)
-        if len(window) == 3:
-            a, b, c = window
+
+        # --- x86-64 shapes (3-instruction sub-window) ---
+        w3 = window[-3:]
+        if len(w3) == 3:
+            a, b, c = w3
             ma, mb = SETCC.match(a), TESTB.match(b)
             if ma and mb and ma.group(2) == mb.group(1) and COND_JUMP.match(c):
                 hits.append((fn, f"{a} ; {b} ; {c}"))
-        # The second shape spans two instructions, not three, and clang puts
-        # unrelated work between them, so look back over the whole window.
-        if window and SIGN_JUMP.match(window[-1]):
-            for prev in reversed(window[:-1]):
+        if w3 and SIGN_JUMP.match(w3[-1]):
+            for prev in reversed(w3[:-1]):
                 if SUBCMP.match(prev):
-                    hits.append((fn, f"{prev} ; ... ; {window[-1]}"))
+                    hits.append((fn, f"{prev} ; ... ; {w3[-1]}"))
                     break
+
+        # --- AArch64 shapes ---
+        cur = window[-1]
+        if ARM_TBZ63.match(cur):
+            hits.append((fn, cur))
+        mt0 = ARM_TBZ0.match(cur)
+        if mt0:
+            reg = mt0.group(1)
+            for prev in reversed(window[:-1]):
+                mc = ARM_CSET.match(prev)
+                if mc and mc.group(1) == reg:
+                    hits.append((fn, f"{prev} ; ... ; {cur}"))
+                    break
+        if ARM_SIGN_BR.match(cur):
+            for prev in reversed(window[-5:-1]):
+                if ARM_SUBCMP64.match(prev):
+                    hits.append((fn, f"{prev} ; ... ; {cur}"))
+                    break
+        for prev in reversed(window[-4:-1]):
+            mp = ARM_PTR_CSEL.match(prev)
+            if mp and re.match(r"^ld(?:r|p|ur)\b.*\[" + mp.group(1) + r"\b", cur):
+                hits.append((fn, f"{prev} ; ... ; {cur}"))
+                break
     return hits
 
 

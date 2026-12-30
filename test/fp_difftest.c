@@ -263,7 +263,44 @@ int main(int argc, char **argv)
         }
     }
 
-    mpz_clears(a, b, w, NULL); gmp_randclear(st); mpz_clear(P);
+    mpz_clears(a, b, w, NULL);
+
+#if (FP_LIMBS == 6) && (defined(__aarch64__) || defined(__arm64__))
+    /* Direct differential check of the separated 6-limb mulw + redcw primitives
+     * against fp_mul_portable across random and boundary inputs. */
+    {
+        extern void elips_fp_mulw_6_aarch64(limb_t w[12], const limb_t a[6],
+                                            const limb_t b[6]);
+        extern void elips_fp_redcw_6_aarch64(limb_t r[6], const limb_t w[12],
+                                             const limb_t p[6], limb_t n0);
+        mpz_t ma, mb;
+        mpz_inits(ma, mb, NULL);
+        for (long k = 0; k < iters; k++) {
+            if (k < 4) {
+                if (k & 1) mpz_sub_ui(ma, P, 1); else mpz_set_ui(ma, 0);
+                if (k & 2) mpz_sub_ui(mb, P, 1); else mpz_set_ui(mb, 1);
+            } else {
+                mpz_urandomm(ma, st, P);
+                mpz_urandomm(mb, st, P);
+            }
+            limbs_of(la, ma); limbs_of(lb, mb);
+            fp_from_limbs(fa, la); fp_from_limbs(fb, lb);
+            fp_t want, got;
+            limb_t wide[12];
+            fp_mul_portable(want, fa, fb);
+            elips_fp_mulw_6_aarch64(wide, fa, fb);
+            elips_fp_redcw_6_aarch64(got, wide, FP_MODULUS, FP_MONT_N0);
+            checks++;
+            if (!fp_eq(got, want)) {
+                failures++;
+                fprintf(stderr, "MISMATCH mulw+redcw aarch64\n");
+            }
+        }
+        mpz_clears(ma, mb, NULL);
+    }
+#endif
+
+    gmp_randclear(st); mpz_clear(P);
     printf("  %ld checks, %ld failures, fp_mul backend: %s, fp_add/fp_sub backend: %s\n",
            checks, failures, fp_mul_backend_name(), fp_addsub_backend_name());
     return failures ? 1 : 0;

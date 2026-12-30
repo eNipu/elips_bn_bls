@@ -1,16 +1,13 @@
 /*
- * Extension field tower. See include/elips/fpx.h.
- *
- * Karatsuba throughout, matching the formulas the Phase 0 reference uses, so
- * the committed known-answer vectors validate this code directly.
- *
- * ponytail: no lazy reduction yet. Proper lazy reduction needs double-width
- * accumulators threaded through every routine, and the measured projection said
- * plain Karatsuba over the new fp_t already gets close to the gate. Add it only
- * if the measurement at the end of the phase falls short -- the ceiling is one
- * Montgomery reduction per fp_t operation instead of one per fp2/fp6 operation.
+ * Extension field tower Fp -> Fp2 -> Fp6 -> Fp12. See include/elips/fpx.h and
+ * MATHEMATICS.md Section 3 & Section 5.5 for the progressive derivations
+ * (Karatsuba/Chung-Hasan identities, lazy 768-bit mod-(p*R) reduction, rotated
+ * 13-M2 sparse (0,3,5)*w -> (1,4,0) Miller line product, Granger-Scott &
+ * Karabina cyclotomic squaring, and 4D/2D Frobenius GT exponentiation) and
+ * tools/reference/{elips_ref,karabina_ref}.py for the Python reference oracles.
  */
 #include "elips/fpx.h"
+#include "arith/ct.h"
 #include "arith/glv_scalar.h"
 
 /* ============================== fp2 ==================================== */
@@ -116,78 +113,85 @@ void fp6_mul_v(fp6_t r, const fp6_t a)
  *
  * Eighteen fused multiply-and-reduce become eighteen raw products and SIX
  * reductions, one per output coefficient. That is what blst does and what this
- * library did not, and it is worth 6.1% of the miller loop and 13.6% of a GT
- * exponentiation, measured.
+ * library did not: worth 6.1% of the Miller loop and 13.6% of GT exponentiation
+ * on x86-64 (BMI2/ADX), and 18.1% of the Miller loop and 16.3% of GT
+ * exponentiation on AArch64 (Apple M2 Max, where 30 GPRs keep p in registers
+ * with zero per-op stack spills across all 44 wide combinations).
  *
- * It took three assembly routines, and the reason is instructive. The same
- * algorithm written in plain C is 22.5% SLOWER than the eager tower: the
- * 768-bit intermediates cost more in function prologues and carry handling
- * than the reductions they save. See PAIRING-PERFORMANCE.md for each step.
+ * The same algorithm written in plain C is 22.5% SLOWER than the eager tower:
+ * the 768-bit intermediates cost more in function prologues and carry handling
+ * than the reductions they save. See PAIRING-PERFORMANCE.md and MATHEMATICS.md.
  *
- * Requires BMI2 and ADX, the same requirement as the fused multiply, so the
- * choice is the same one fp_mul already made at startup. Everything else --
- * the 8-limb curves, non-x86-64, and any machine without ADX -- takes the
- * eager path below, unchanged.
+ * Active on 6-limb x86-64 (BMI2 + ADX) and 6-limb AArch64 (baseline ARMv8-A);
+ * 8-limb curves and ELIPS_NO_ASM=1 take the eager path below, unchanged.
  */
-#if (FP_LIMBS == 6) && defined(__x86_64__) && !defined(__ILP32__)
+#if (FP_LIMBS == 6) && ((defined(__x86_64__) && !defined(__ILP32__)) || \
+                        defined(__aarch64__) || defined(__arm64__))
 #define ELIPS_HAVE_LAZY_FP6 1
-
-/* EXPERIMENT: Fp6 multiply with the reductions amortised 3:1.
- * Six wide Fp2 products, combined at 768 bits, reduced once per output
- * coefficient. Algebra identical to bench/lazy_kernels.c, which is
- * differential-checked against the eager form. */
-void elips_fp_mulw_6_x86_64(limb_t w[12], const limb_t a[6], const limb_t b[6]);
-void elips_fp_redcw_6_x86_64(limb_t r[6], const limb_t w[12], const limb_t p[6], limb_t n0);
 
 typedef limb_t fpw_t[12];
 
-/* p*R has six zero low limbs, so the conditional only touches the high half. */
-/* adc/sbb directly. The __int128 borrow-extraction these replaced compiled to
- * roughly 5,000 instructions per fp6_mul for the combination alone, more than
- * the six wide multiplies it wraps. */
-#include <x86intrin.h>
-
-static inline void fpw_addm(fpw_t r, const fpw_t a, const fpw_t b)
-{
-    unsigned char c = 0, br = 0;
-    limb_t hi[6], cand[6];
-    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, a[i], b[i], (unsigned long long *)&r[i]);
-    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, a[i+6], b[i+6], (unsigned long long *)&hi[i]);
-    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, hi[i], FP_MODULUS[i], (unsigned long long *)&cand[i]);
-    limb_t keep = (limb_t)0 - (limb_t)(br & (c ^ 1));
-    for (int i = 0; i < 6; i++) r[i+6] = (hi[i] & keep) | (cand[i] & ~keep);
-}
-
-static inline void fpw_subm(fpw_t r, const fpw_t a, const fpw_t b)
-{
-    unsigned char br = 0, c = 0;
-    limb_t hi[6], cand[6];
-    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, a[i], b[i], (unsigned long long *)&r[i]);
-    for (int i = 0; i < 6; i++) br = _subborrow_u64(br, a[i+6], b[i+6], (unsigned long long *)&hi[i]);
-    for (int i = 0; i < 6; i++) c = _addcarry_u64(c, hi[i], FP_MODULUS[i], (unsigned long long *)&cand[i]);
-    limb_t take = (limb_t)0 - (limb_t)br;
-    for (int i = 0; i < 6; i++) r[i+6] = (cand[i] & take) | (hi[i] & ~take);
-}
-
+#if defined(__x86_64__) && !defined(__ILP32__)
+#define ELIPS_LAZY_MUL_BACKEND ELIPS_FP_MUL_X86_64
+void elips_fp_mulw_6_x86_64(limb_t w[12], const limb_t a[6], const limb_t b[6]);
+void elips_fp_redcw_6_x86_64(limb_t r[6], const limb_t w[12], const limb_t p[6], limb_t n0);
 void elips_fp2_mulx2_6_x86_64(limb_t c0[12], limb_t c1[12],
                               const limb_t a[2][6], const limb_t b[2][6],
                               const limb_t p[6]);
+void elips_fp6_comb_x2_6_x86_64(limb_t out[6][12], const limb_t prod[12][12],
+                                const limb_t p[6]);
+void elips_fp12_line_comb_x2_6_x86_64(limb_t out[12][12],
+                                      const limb_t prod[26][12],
+                                      const limb_t p[6]);
 
-/* One assembly routine, not three calls plus a C combination: 83 ns against
- * 128, and against 137 for the eager fp2_mul it replaces. */
+static inline void fp_redcw(limb_t r[6], const fpw_t w)
+{
+    elips_fp_redcw_6_x86_64(r, w, FP_MODULUS, FP_MONT_N0);
+}
 static inline void fp2_mulw(fpw_t c0, fpw_t c1, const fp2_t a, const fp2_t b)
 {
     elips_fp2_mulx2_6_x86_64(c0, c1, (const limb_t (*)[6])a,
                              (const limb_t (*)[6])b, FP_MODULUS);
 }
+static inline void fp6_combw(limb_t out[6][12], const limb_t prod[12][12])
+{
+    elips_fp6_comb_x2_6_x86_64(out, prod, FP_MODULUS);
+}
+static inline void fp12_line_combw(limb_t out[12][12], const limb_t prod[26][12])
+{
+    elips_fp12_line_comb_x2_6_x86_64(out, prod, FP_MODULUS);
+}
+#else /* AArch64 */
+#define ELIPS_LAZY_MUL_BACKEND ELIPS_FP_MUL_AARCH64
+void elips_fp_mulw_6_aarch64(limb_t w[12], const limb_t a[6], const limb_t b[6]);
+void elips_fp_redcw_6_aarch64(limb_t r[6], const limb_t w[12], const limb_t p[6], limb_t n0);
+void elips_fp2_mulx2_6_aarch64(limb_t c0[12], limb_t c1[12],
+                               const limb_t a[2][6], const limb_t b[2][6],
+                               const limb_t p[6]);
+void elips_fp6_comb_x2_6_aarch64(limb_t out[6][12], const limb_t prod[12][12],
+                                 const limb_t p[6]);
+void elips_fp12_line_comb_x2_6_aarch64(limb_t out[12][12],
+                                       const limb_t prod[26][12],
+                                       const limb_t p[6]);
 
-void elips_fp6_comb_x2_6_x86_64(limb_t out[6][12], const limb_t prod[12][12],
-                                const limb_t p[6]);
-
-/* The rotated line multiply's combination, likewise in one routine. */
-void elips_fp12_line_comb_x2_6_x86_64(limb_t out[12][12],
-                                      const limb_t prod[26][12],
-                                      const limb_t p[6]);
+static inline void fp_redcw(limb_t r[6], const fpw_t w)
+{
+    elips_fp_redcw_6_aarch64(r, w, FP_MODULUS, FP_MONT_N0);
+}
+static inline void fp2_mulw(fpw_t c0, fpw_t c1, const fp2_t a, const fp2_t b)
+{
+    elips_fp2_mulx2_6_aarch64(c0, c1, (const limb_t (*)[6])a,
+                              (const limb_t (*)[6])b, FP_MODULUS);
+}
+static inline void fp6_combw(limb_t out[6][12], const limb_t prod[12][12])
+{
+    elips_fp6_comb_x2_6_aarch64(out, prod, FP_MODULUS);
+}
+static inline void fp12_line_combw(limb_t out[12][12], const limb_t prod[26][12])
+{
+    elips_fp12_line_comb_x2_6_aarch64(out, prod, FP_MODULUS);
+}
+#endif
 
 static void fp6_mul_lazy(fp6_t r, const fp6_t a, const fp6_t b)
 {
@@ -204,14 +208,14 @@ static void fp6_mul_lazy(fp6_t r, const fp6_t a, const fp6_t b)
     fp2_add(s1, a[1], a[2]); fp2_add(s2, b[1], b[2]);
     fp2_mulw(prod[10], prod[11], s1, s2);                /* w12 */
 
-    elips_fp6_comb_x2_6_x86_64(out, (const limb_t (*)[12])prod, FP_MODULUS);
+    fp6_combw(out, (const limb_t (*)[12])prod);
 
-    elips_fp_redcw_6_x86_64(r[0][0], out[0], FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[0][1], out[1], FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[1][0], out[2], FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[1][1], out[3], FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[2][0], out[4], FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[2][1], out[5], FP_MODULUS, FP_MONT_N0);
+    fp_redcw(r[0][0], out[0]);
+    fp_redcw(r[0][1], out[1]);
+    fp_redcw(r[1][0], out[2]);
+    fp_redcw(r[1][1], out[3]);
+    fp_redcw(r[2][0], out[4]);
+    fp_redcw(r[2][1], out[5]);
 }
 
 /* Fp2 multiply with the two reductions deferred.
@@ -234,8 +238,8 @@ static void fp2_mul_lazy(fp2_t r, const fp2_t a, const fp2_t b)
 {
     limb_t c0[12], c1[12];
     fp2_mulw(c0, c1, a, b);
-    elips_fp_redcw_6_x86_64(r[0], c0, FP_MODULUS, FP_MONT_N0);
-    elips_fp_redcw_6_x86_64(r[1], c1, FP_MODULUS, FP_MONT_N0);
+    fp_redcw(r[0], c0);
+    fp_redcw(r[1], c1);
 }
 
 #endif /* ELIPS_HAVE_LAZY_FP6 */
@@ -257,7 +261,7 @@ void fp2_mul(fp2_t r, const fp2_t a, const fp2_t b)
 {
 #ifdef ELIPS_HAVE_LAZY_FP6
     if (fp2_lazy_ok < 0)
-        fp2_lazy_ok = (fp_mul_backend() == ELIPS_FP_MUL_X86_64);
+        fp2_lazy_ok = (fp_mul_backend() == ELIPS_LAZY_MUL_BACKEND);
     if (fp2_lazy_ok) { fp2_mul_lazy(r, a, b); return; }
 #endif
     fp2_mul_eager(r, a, b);
@@ -285,7 +289,7 @@ static void fp6_mul_eager(fp6_t r, const fp6_t a, const fp6_t b)
 void fp6_mul(fp6_t r, const fp6_t a, const fp6_t b)
 {
 #ifdef ELIPS_HAVE_LAZY_FP6
-    if (fp_mul_backend() == ELIPS_FP_MUL_X86_64) { fp6_mul_lazy(r, a, b); return; }
+    if (fp_mul_backend() == ELIPS_LAZY_MUL_BACKEND) { fp6_mul_lazy(r, a, b); return; }
 #endif
     fp6_mul_eager(r, a, b);
 }
@@ -486,15 +490,12 @@ static void fp12_mul_sparse035w_lazy(fp6_t f0, fp6_t f1,
     fp2_mulw(prod[22], prod[23], f1[1], C);
     fp2_mulw(prod[24], prod[25], f1[2], C);
 
-    elips_fp12_line_comb_x2_6_x86_64(out, (const limb_t (*)[12])prod,
-                                     FP_MODULUS);
+    fp12_line_combw(out, (const limb_t (*)[12])prod);
 
     for (int i = 0; i < 6; i++)
-        elips_fp_redcw_6_x86_64(f0[i >> 1][i & 1], out[i],
-                                FP_MODULUS, FP_MONT_N0);
+        fp_redcw(f0[i >> 1][i & 1], out[i]);
     for (int i = 0; i < 6; i++)
-        elips_fp_redcw_6_x86_64(f1[i >> 1][i & 1], out[6 + i],
-                                FP_MODULUS, FP_MONT_N0);
+        fp_redcw(f1[i >> 1][i & 1], out[6 + i]);
 }
 #endif /* ELIPS_HAVE_LAZY_FP6 */
 
@@ -530,7 +531,7 @@ void fp12_mul_sparse035w(fp6_t f0, fp6_t f1,
                          const fp2_t c0, const fp2_t c3, const fp2_t c5)
 {
 #ifdef ELIPS_HAVE_LAZY_FP6
-    if (fp_mul_backend() == ELIPS_FP_MUL_X86_64) {
+    if (fp_mul_backend() == ELIPS_LAZY_MUL_BACKEND) {
         fp12_mul_sparse035w_lazy(f0, f1, c0, c3, c5);
         return;
     }
@@ -810,7 +811,7 @@ static void fp12_decompress(fp12_t r, const fp12_comp_t *c)
 
     /* Select, do not branch: which relation is usable depends on the operand. */
     fp2_set_zero(t);
-    limb_t use2 = (limb_t)0 - (limb_t)fp2_eq(c->g1, t);
+    limb_t use2 = ct_mask((limb_t)0 - (limb_t)fp2_eq(c->g1, t));
     fp2_cselect(n, n2, n1, use2);
     fp2_cselect(d, d2, d1, use2);
 
@@ -1112,7 +1113,7 @@ int fp2_sqrt(fp2_t r, const fp2_t a)
     fp2_exp(b, b, e_half, FP_BITS);
     fp2_mul(cand_b, b, x0);                   /* the ordinary branch */
 
-    limb_t mask = (limb_t)0 - (limb_t)fp2_eq(alpha, negone);
+    limb_t mask = ct_mask((limb_t)0 - (limb_t)fp2_eq(alpha, negone));
     fp2_t root;
     fp2_cselect(root, cand_i, cand_b, mask);
 
@@ -1126,7 +1127,7 @@ int fp2_sqrt(fp2_t r, const fp2_t a)
     fp2_sqr(chk, root);
     int ok = fp2_eq(chk, a);
     fp2_set_zero(zero);
-    fp2_cselect(r, root, zero, (limb_t)0 - (limb_t)ok);
+    fp2_cselect(r, root, zero, ct_mask((limb_t)0 - (limb_t)ok));
     return ok;
 }
 
