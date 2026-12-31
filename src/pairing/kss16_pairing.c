@@ -729,8 +729,9 @@ void kss16_final_exp(fp16_t r, const fp16_t f)
         fp16_frobenius(g[i], g[i - 1]);
 
     fp16_t tabA[16], tabB[16], acc;
-    build_shamir4_table(tabA, &g[0]);
-    build_shamir4_table(tabB, &g[4]);
+    /* Pass both halves relative to g: GCC sizes &g[i] as just one fp16_t. */
+    build_shamir4_table(tabA, g);
+    build_shamir4_table(tabB, g + 4);
 
     fp16_set_one(acc);
     int started = 0;
