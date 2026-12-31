@@ -10,7 +10,7 @@ Untwisting, derived from the library's own map in src/bn_twist.c:
     x_E12 = (x'/xi) * v^2,  y_E12 = (y'/xi) * v*w
 with v = w^2 and xi = v^3 = w^6 this is
     x = x' * w^-2,  y = y' * w^-3
-so the twist is D-type and E'(Fp2): y'^2 = x'^3 + b*xi.
+so the twist is M-type and E'(Fp2): y'^2 = x'^3 + b*xi.
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

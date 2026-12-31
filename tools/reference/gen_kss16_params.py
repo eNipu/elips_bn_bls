@@ -132,7 +132,7 @@ def check():
         rhs = [0] * 16
         rhs[j] = G2[i]
         assert lhs == rhs, "p^2 frobenius constant wrong at i=%d" % i
-    # psi constants for the quartic M-twist E'(Fp4): y^2 = x^3 + v^-1 x
+    # psi constants for the quartic D-twist E'(Fp4): y^2 = x^3 + v^-1 x
     # (v = w^4 in Fp4 = Fp[v]/(v^4 - 2), v^-1 = 1/2 v^3), embedded into
     # E(Fp16): Y^2 = X^3 + X via psi(x, y) = (x w^2, y w^3):
     #   (y w^3)^2 = y^2 w^6 = (x^3 + w^-4 x) w^6 = (x w^2)^3 + (x w^2).

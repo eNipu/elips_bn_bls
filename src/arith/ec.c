@@ -10,7 +10,7 @@
 
 #ifdef ELIPS_FAMILY_KSS16
 /* KSS16 has j = 1728 (no sextic Fp2 twist or order-3 beta endomorphism): its G2
- * lives on the quartic M-twist E'(Fp4) implemented in src/pairing/kss16_pairing.c
+ * lives on the quartic D-twist E'(Fp4) implemented in src/pairing/kss16_pairing.c
  * (see MATHEMATICS.md Section 1.2 & Section 5.3). Only the ep part of the
  * template below is instantiated here; the ep2 part is guarded out. */
 #define ELIPS_EC_NO_EP2 1

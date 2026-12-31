@@ -24,7 +24,7 @@
  *                     derived from the secret scalar. That is issue #30: it
  *                     leaked in ep_mul_glv, ep2_mul_glv and fp12_exp_gt,
  *                     reading 66 where gcc read 2, and was blamed on Apple
- *                     silicon for weeks because macOS is where clang runs by
+ *                     silicon for five days because macOS is where clang runs by
  *                     default.
  *
  * The second one hid from a search for the first, because the same bug wears
