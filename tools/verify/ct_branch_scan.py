@@ -21,7 +21,7 @@ The second hid from a search for the first, because the same defect wears
 different instructions depending on how the condition was computed. dudect
 caught both, but only statistically and only when it happened to be run on the
 affected toolchain -- issue #30 read 66 under clang and 2 under gcc and was
-blamed on the platform for weeks, because macOS is where clang runs by default.
+blamed on the platform for five days, because macOS is where clang runs by default.
 
 So this looks at the instructions instead. It is a structural check, not a
 statistical one: it cannot be flaky and it does not need a quiet machine.
@@ -73,7 +73,7 @@ COND_JUMP = re.compile(r"^j(e|ne|b|ae|be|a|s|ns)\b")
 # clang emitted for redc_lin's conditional subtraction (issue #32): the mask
 # was `0 - ((tmp[hi] >> 63) == 0)` and clang read the select as "take tmp or
 # take acc" and branched on the borrow. Four of them, one per unrolled round,
-# inside fp_inv. dudect had been reading 3 to 24 on fp_inv for weeks and it
+# inside fp_inv. dudect was reading 3 to 24 on fp_inv under clang, and it
 # was very nearly written off as hardware operand latency.
 #
 # TWO RESTRICTIONS, both of which earn their keep. Without them this shape
