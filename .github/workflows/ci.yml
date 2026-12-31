@@ -156,7 +156,7 @@ jobs:
   # derived from the secret scalar. dudect caught it, but only statistically
   # and only on the toolchain that did it -- Linux CI builds with gcc, which
   # does not, so the failure appeared solely on macOS and was blamed on Apple
-  # silicon for weeks.
+  # silicon for five days.
   #
   # BOTH COMPILERS, on Linux, deterministically. This finds the instruction
   # sequence itself, so it cannot be flaky and does not need a quiet machine.

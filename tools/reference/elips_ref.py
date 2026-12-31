@@ -325,7 +325,7 @@ class EFp2:
     The twist equation follows from the library's own untwisting map in
     src/bn_twist.c: x_E12 = (x'/xi)*v^2 and y_E12 = (y'/xi)*v*w. With v = w^2
     and xi = w^6 that is x = x'*w^-2, y = y'*w^-3, and substituting into
-    y^2 = x^3 + b gives y'^2 = x'^3 + b*xi. This is a D-type twist.
+    y^2 = x^3 + b gives y'^2 = x'^3 + b*xi. This is an M-type twist.
     """
 
     def __init__(self, curve, x=None, y=None):

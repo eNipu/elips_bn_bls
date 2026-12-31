@@ -10,7 +10,7 @@
  *
  * Line functions
  * --------------
- * With the D-type twist the library uses (x = x'/w^2, y = y'/w^3, and
+ * With the M-type twist the library uses (x = x'/w^2, y = y'/w^3, and
  * xi = w^6), the line through the untwisted T evaluated at P = (xP, yP) is
  *
  *     l(P) = yP - lambda*xP*w^-1 + (lambda*x_T - y_T)*w^-3

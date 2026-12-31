@@ -83,22 +83,22 @@ $$G_1 = E(\mathbb{F}_{p^k})[r] \cap \ker(\pi_p - [1]) = E(\mathbb{F}_p)[r], \qqu
 
 Storing $G_2$ directly as points in $E(\mathbb{F}_{p^k})$ would require arithmetic in $\mathbb{F}_{p^{12}}$ or $\mathbb{F}_{p^{16}}$. Instead, we compress $G_2$ onto a **degree-$d$ twist** $E'$ defined over the subfield $\mathbb{F}_{p^{k/d}}$, where $d \le |\operatorname{Aut}(E)|$ divides $k$:
 
-#### Case A: Sextic D-Twist over $\mathbb{F}_{p^2}$ for BLS12 and BN ($k = 12, d = 6, k/d = 2$)
+#### Case A: Sextic M-Twist over $\mathbb{F}_{p^2}$ for BLS12 and BN ($k = 12, d = 6, k/d = 2$)
 Since $E : y^2 = x^3 + b$ has $j(E) = 0$, $\operatorname{Aut}(E) \cong \mu_6$. Let $\xi = 1 + u \in \mathbb{F}_{p^2} = \mathbb{F}_p[u]/(u^2 + 1)$ be a quadratic and cubic non-residue, and build $\mathbb{F}_{p^{12}} = \mathbb{F}_{p^2}[w]/(w^6 - \xi)$ (via $v = w^2, v^3 = \xi$). Define the twisted curve over $\mathbb{F}_{p^2}$:
 $$E'(\mathbb{F}_{p^2}) : y'^2 = x'^3 + b\xi$$
-and the **D-type ("divide") untwisting isomorphism** $\Psi : E'(\mathbb{F}_{p^2}) \to E(\mathbb{F}_{p^{12}})$:
+and the untwisting isomorphism $\Psi : E'(\mathbb{F}_{p^2}) \to E(\mathbb{F}_{p^{12}})$ of this **M-type ("multiply") twist** (its coefficient $b\xi$ is that of $E$ multiplied by $\xi = w^6$):
 $$\Psi(x', y') = (x' w^{-2},\; y' w^{-3}).$$
 **Proof of isomorphism:** Substituting $(x, y) = (x' w^{-2}, y' w^{-3})$ into $y^2 = x^3 + b$ and using $w^6 = \xi$:
 $$(y' w^{-3})^2 = y'^2 w^{-6} = (x'^3 + b\xi)\xi^{-1} = x'^3 w^{-6} + b = (x' w^{-2})^3 + b.$$
 Furthermore, $E'(\mathbb{F}_{p^2})$ has unique order-$r$ subgroup $E'(\mathbb{F}_{p^2})[r]$, and $\Psi(E'(\mathbb{F}_{p^2})[r]) = G_2 = \ker(\pi_p - [p]) \cap E(\mathbb{F}_{p^{12}})[r]$.
 
-#### Case B: Quartic M-Twist over $\mathbb{F}_{p^4}$ for KSS16 ($k = 16, d = 4, k/d = 4$)
+#### Case B: Quartic D-Twist over $\mathbb{F}_{p^4}$ for KSS16 ($k = 16, d = 4, k/d = 4$)
 Since $E : y^2 = x^3 + x$ has $j(E) = 1728$, $\operatorname{Aut}(E) \cong \mu_4$ ($d = 4$).
 
 > [!IMPORTANT]
 > **Theorem (Impossibility of an $\mathbb{F}_{p^2}$ $G_2$ Twist for KSS16):** Over $\mathbb{F}_{p^2}$, any twist of $E : y^2 = x^3 + x$ has Hasse bound $\#\tilde{E}(\mathbb{F}_{p^2}) \le (p + 1)^2$. More specifically, because $p \equiv 5 \pmod 8$, $p^2 \equiv 9 \pmod{16}$, whereas the only possible orders of twists of $y^2 = x^3 + x$ over $\mathbb{F}_{p^2}$ are $p^2 + 1 \mp s_2$ (with $s_2 = t^2 - 2p$) and $p^2 + 1 \mp 2p \dots$; none is divisible by $r$ because $k = 16$ implies $r \mid p^8 + 1$ and $r \nmid p^4 - 1$. Instead, $k / d = 16 / 4 = 4$: the unique minimal twist field carrying $G_2$ is **$\mathbb{F}_{p^4}$**!
 
-**Proof & Construction of the $\mathbb{F}_{p^4}$ Quartic M-Twist:**
+**Proof & Construction of the $\mathbb{F}_{p^4}$ Quartic D-Twist:**
 Let $t_2 = t^2 - 2p$ and $t_4 = t_2^2 - 2p^2$ be the untwisted Frobenius traces of $E$ over $\mathbb{F}_{p^2}$ and $\mathbb{F}_{p^4}$. Because $j(E) = 1728$ has Complex Multiplication by $\mathbb{Z}[i]$, the Frobenius discriminant over $\mathbb{F}_{p^4}$ satisfies $4p^4 - t_4^2 = s_4^2$ for a unique positive integer $s_4 \in \mathbb{Z}_{> 0}$. Over $\mathbb{F}_{p^8}$, the untwisted trace is $t_8 = t_4^2 - 2p^4$, so $\#E(\mathbb{F}_{p^{16}}) = (p^8 + 1 - t_8)(p^8 + 1 + t_8)$ has quadratic-twist factor:
 $$p^8 + 1 + t_8 = (p^4 - 1)^2 + t_4^2 = (p^4 + 1)^2 - (4p^4 - t_4^2) = (p^4 + 1 - s_4)(p^4 + 1 + s_4).$$
 The two proper quartic twists of $E$ over $\mathbb{F}_{p^4}$ have orders $p^4 + 1 \mp s_4$, and evaluating on the KSS16 polynomials yields $r \mid (p^4 + 1 + s_4)$ (twist trace $t_4' = -s_4$).
@@ -107,14 +107,14 @@ In $\mathbb{F}_{p^{16}} = \mathbb{F}_p[w]/(w^{16} - 2)$, set $v = w^4$, so $\mat
 $$(v^{-1})^{(p^4 - 1)/4} = 2^{-(p^4 - 1)/16} \in \mu_4(\mathbb{F}_p) \setminus \{\pm 1\}, \qquad (v^{-1})^{(p^4 - 1)/2} = -1.$$
 Thus $v^{-1}$ is a **proper quartic non-residue** in $\mathbb{F}_{p^4}^*$ whose minimal fourth root $w^{-1}$ generates the full $\mathbb{F}_{p^{16}}$. Defining
 $$E'(\mathbb{F}_{p^4}) : y'^2 = x'^3 + v^{-1} x', \qquad \#E'(\mathbb{F}_{p^4}) = p^4 + 1 + s_4$$
-and the **M-type ("multiply") untwisting isomorphism** $\psi : E'(\mathbb{F}_{p^4}) \to E(\mathbb{F}_{p^{16}})$ by
+and the untwisting isomorphism $\psi : E'(\mathbb{F}_{p^4}) \to E(\mathbb{F}_{p^{16}})$ of this **D-type ("divide") twist** (its coefficient $v^{-1}$ is that of $E$ divided by $v = w^4$) by
 $$\psi(x', y') = (x' w^2,\; y' w^3),$$
 we verify $(y' w^3)^2 = (x'^3 + v^{-1} x') w^6 = (x' w^2)^3 + (x' w^2)$ since $v w^2 = w^6$, and $\psi\bigl(E'(\mathbb{F}_{p^4})[r]\bigr) = G_2 = \ker(\pi_p - [p]) \cap E(\mathbb{F}_{p^{16}})[r]$.
 
 #### Stage III vs. Stage IV — Curve & Twist Representation
 
 ```python
-# Stage III: tools/reference/elips_ref.py (D-twist over Fp2 for BLS12 / BN)
+# Stage III: tools/reference/elips_ref.py (M-twist over Fp2 for BLS12 / BN)
 class EFp2:
     @staticmethod
     def b_twist(curve):
@@ -465,7 +465,7 @@ so a **single** conditional subtraction of $p$ lands cleanly in $[0, p)$! Furthe
 
 #### Why Assembly Is Essential (and Why AArch64 Gains 3$\times$ More Than x86-64)
 Written in portable C, 768-bit lazy reduction measures **22.5% slower** than the eager tower because function-call prologues and C carry extraction cost more than the saved reductions. Implemented as monolithic assembly kernels (`fp_lazy_*.S`, `fp2_mulx2_*.S`, `fp6_comb_x2_*.S`, `fp12_line_comb_x2_*.S`):
-- On **x86-64** (15 GPRs), `WADD`/`WSUB` (`src/arith/wide_x86_64.h`) spill masked $p$ (`PM`) and scratch (`SC`) to the stack, yielding **-6.1% on `miller`** and **-13.6% on `gt_exp_ct`**.
+- On **x86-64** (15 GPRs), `WADD`/`WSUB` (`src/arith/wide_x86_64.h`) spill masked $p$ (`PM`) and scratch (`SC`) to the stack, yielding **-6.3% on `miller`** and **-8.3% on `gt_exp_ct`**.
 - On **AArch64** (30 usable GPRs), `src/arith/wide_aarch64.h` pins all 6 limbs of $p$ permanently in `x23..x28` and holds both `hi[0..5]` (`x4..x9`) and `cand[0..5]` (`x10..x15`) in registers simultaneously with **zero per-op stack spills** across all 44 wide combinations—yielding **-18.1% on `miller`**, **-16.3% on `gt_exp_ct`**, and **-9.7% on full `pairing`** across 8 ABBA rounds on Apple M2 Max!
 
 ---
@@ -473,7 +473,7 @@ Written in portable C, 768-bit lazy reduction measures **22.5% slower** than the
 ### 3.3 The Rotated $(0,3,5) \cdot w \to (1,4,0)$ Sparse Miller Line Multiply (`fp12_mul_sparse035w`)
 
 #### Stage II — Exploiting Storage Parity via Multiplication by $w$
-Under the D-type untwisting map $\Psi(x', y') = (x' w^{-2}, y' w^{-3})$, a chord or tangent line evaluated at $P = (x_P, y_P) \in E(\mathbb{F}_p)$ has non-zero coefficients only at powers $w^0, w^3, w^5$:
+Under the untwisting map of the M-type twist, $\Psi(x', y') = (x' w^{-2}, y' w^{-3})$, a chord or tangent line evaluated at $P = (x_P, y_P) \in E(\mathbb{F}_p)$ has non-zero coefficients only at powers $w^0, w^3, w^5$:
 $$\ell(P) = c_0 + c_3 w^3 + c_5 w^5, \qquad c_0, c_3, c_5 \in \mathbb{F}_{p^2}.$$
 In ELiPS's even/odd storage $f = d_0 + d_1 w$, this unrotated $(0, 3, 5)$ element splits **$1 + 2$**:
 $$L_0 = (c_0, 0, 0), \qquad L_1 = (0, c_3, c_5).$$
@@ -769,8 +769,8 @@ In $\mathbb{Q}[x]$ modulo $r(x) = (x^8 + 48x^4 + 625)/61250$ (whose roots satisf
 #### The Reduced Tate Pairing $R = -P$ Final-Bit Edge Case (`kss16_tate_pairing`)
 In the reduced Tate pairing $e_{\text{Tate}}(P, Q) = f_{r, P}(\psi(Q))^{(p^{16}-1)/r}$, $P \in E(\mathbb{F}_p)[r]$ is the moving point and $m = r$ is **odd** ($r_0 = 1$). On the final bit $i = 0$ of Miller's loop, after doubling, the accumulator point is $R = [r - 1]P = -P = (x_P, -y_P)$!
 Then the final addition step adds $R + P = (-P) + P = \mathcal{O}$:
-- Here $\Delta x = x_P - x_R = 0$ and $\Delta y = y_P - (-y_P) = 2y_P \neq 0$, so $\ell_{-P, P}(\psi(Q))$ is the **vertical line** $x_{\psi(Q)} - x_P = x'_Q w^2 - x_P \notin \mathbb{F}_{p^8}^*$ (note $(x'_Q w^2 - x_P)^{p^8} = -x'_Q w^2 - x_P \neq x'_Q w^2 - x_P$, so it **does not vanish** in the final exponentiation!), while $v_{\mathcal{O}} = 1$.
-- Dividing blindly by $\Delta x = 0$ (or skipping the addition step when $\Delta x = 0$) destroys bilinearity! Both `tools/reference/kss16_ref.py` and `src/pairing/kss16_pairing.c` handle $\Delta x = 0, \Delta y \neq 0$ explicitly by multiplying $f \leftarrow f \cdot (x_{\psi(Q)} - x_P)$.
+- Here $\Delta x = x_P - x_R = 0$ and $\Delta y = y_P - (-y_P) = 2y_P \neq 0$, so $\ell_{-P, P}(\psi(Q))$ is the **vertical line** $x_{\psi(Q)} - x_P = x'_Q w^2 - x_P$, while $v_{\mathcal{O}} = 1$. Because $w^{p^8} = -w$, the $p^8$-Frobenius fixes $w^2$, so $(x'_Q w^2 - x_P)^{p^8} = x'_Q w^2 - x_P$: the line value lies in $\mathbb{F}_{p^8}^*$ (non-zero, since $x'_Q \neq 0$ for $Q'$ of odd order $r$), and like every vertical line in Section 5.1 it is mapped to $1$ by the final exponentiation.
+- Dividing blindly by $\Delta x = 0$ destroys bilinearity: with $0^{-1}$ computed as $0$, a wrong line value outside $\mathbb{F}_{p^8}$ enters $f$. Skipping this last step instead would change only the unreduced Miller value, not the reduced pairing. Both `tools/reference/kss16_ref.py` and `src/pairing/kss16_pairing.c` handle $\Delta x = 0, \Delta y \neq 0$ explicitly by multiplying $f \leftarrow f \cdot (x_{\psi(Q)} - x_P)$, which keeps $f$ equal to the textbook $f_{r, P}(\psi(Q))$.
 
 ---
 

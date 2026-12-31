@@ -113,7 +113,7 @@ void fp6_mul_v(fp6_t r, const fp6_t a)
  *
  * Eighteen fused multiply-and-reduce become eighteen raw products and SIX
  * reductions, one per output coefficient. That is what blst does and what this
- * library did not: worth 6.1% of the Miller loop and 13.6% of GT exponentiation
+ * library did not: worth 6.3% of the Miller loop and 12.8% of GT exponentiation
  * on x86-64 (BMI2/ADX), and 18.1% of the Miller loop and 16.3% of GT
  * exponentiation on AArch64 (Apple M2 Max, where 30 GPRs keep p in registers
  * with zero per-op stack spills across all 44 wide combinations).
