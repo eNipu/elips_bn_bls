@@ -466,7 +466,7 @@ so a **single** conditional subtraction of $p$ lands cleanly in $[0, p)$! Furthe
 #### Why Assembly Is Essential (and Why AArch64 Gains 3$\times$ More Than x86-64)
 Written in portable C, 768-bit lazy reduction measures **22.5% slower** than the eager tower because function-call prologues and C carry extraction cost more than the saved reductions. Implemented as monolithic assembly kernels (`fp_lazy_*.S`, `fp2_mulx2_*.S`, `fp6_comb_x2_*.S`, `fp12_line_comb_x2_*.S`):
 - On **x86-64** (15 GPRs), `WADD`/`WSUB` (`src/arith/wide_x86_64.h`) spill masked $p$ (`PM`) and scratch (`SC`) to the stack, yielding **-6.3% on `miller`** and **-8.3% on `gt_exp_ct`**.
-- On **AArch64** (30 usable GPRs), `src/arith/wide_aarch64.h` pins all 6 limbs of $p$ permanently in `x23..x28` and holds both `hi[0..5]` (`x4..x9`) and `cand[0..5]` (`x10..x15`) in registers simultaneously with **zero per-op stack spills** across all 44 wide combinations—yielding **-18.1% on `miller`**, **-16.3% on `gt_exp_ct`**, and **-9.7% on full `pairing`** across 8 ABBA rounds on Apple M2 Max!
+- On **AArch64** (30 usable GPRs), `src/arith/wide_aarch64.h` pins all 6 limbs of $p$ permanently in `x23..x28` and holds both `hi[0..5]` (`x4..x9`) and `cand[0..5]` (`x10..x15`) in registers simultaneously with **zero per-op stack spills** across all 44 wide combinations—yielding **-18.1% on `miller`**, **-16.3% on `gt_exp_ct`**, and **-9.7% on full `pairing`** across 8 ABBA rounds on Apple M2 Max (re-measured in `PAIRING-PERFORMANCE.md`)!
 
 ---
 
@@ -934,7 +934,7 @@ Suppose $n$ signers sign the **same** message $m$ (`FastAggregateVerify`), where
 ### 7.2 Measured Latency Across Architectures
 
 > [!NOTE]
-> The x86-64 column reproduces the canonical baseline recorded in `bench/baseline.json` (`Intel(R) Xeon(R) Processor @ 2.10GHz`, medians in µs). The AArch64 column records medians measured on Apple Silicon (`Apple M2 Max`, `AppleClang 21.0.0 -O3`, medians over 8 ABBA rounds of 9 reps) with `fp_mul_aarch64.S`, `fp_addsub_aarch64.S`, and the 6-limb zero-spill lazy tower (`fp_lazy_aarch64.S`, `fp2_mulx2_aarch64.S`, `fp6_comb_x2_aarch64.S`, `fp12_line_comb_x2_aarch64.S`).
+> The x86-64 column reproduces the canonical baseline recorded in `bench/baseline.json` (`Intel(R) Xeon(R) Processor @ 2.10GHz`, medians in µs). The AArch64 column records medians measured on Apple Silicon (`Apple M2 Max`, `AppleClang 21.0.0 -O3`, medians over 8 ABBA rounds of 9 reps) with `fp_mul_aarch64.S`, `fp_addsub_aarch64.S`, and the 6-limb zero-spill lazy tower (`fp_lazy_aarch64.S`, `fp2_mulx2_aarch64.S`, `fp6_comb_x2_aarch64.S`, `fp12_line_comb_x2_aarch64.S`). A re-measurement of the BLS12-381 and BN-462 figures is in `PAIRING-PERFORMANCE.md`.
 
 | BLS12-381 Operation | x86-64 Xeon @ 2.10 GHz (`baseline.json`) | Apple M2 Max (AArch64 Eager + C `add/sub`) | Apple M2 Max (AArch64 Full Assembly + Lazy Tower) | Apple Silicon Speedup |
 |---|---:|---:|---:|---:|

@@ -1826,6 +1826,81 @@ The numbers are recorded so it does not have to be re-derived. One trap is
 recorded with them: **`mulw(a, a) + redcw` is not a shortcut to this.** It is
 the probe above and it is a measured regression of 4 to 6 percent.
 
+## The AArch64 lazy tower, measured on Apple silicon
+
+`MATHEMATICS.md` 3.2 quotes -18.1% on `miller`, -16.3% on `gt_exp_ct` and
+-9.7% on `pairing` for the lazy tower on AArch64, and this file had no record
+behind those numbers. This is a re-measurement, not the original run.
+
+Apple M2 Max, AppleClang 21.0.0, Release, 1 January 2027, `bench/compare.py
+--ab`, 8 rounds of 9 reps. The machine was not idle: load average 4 to 7 on 12
+cores. The control is the same binary against a copy of itself, and its largest
+movement on any row was 1.6%.
+
+**The lazy tower alone.** `master` against `master` with only the
+`ELIPS_HAVE_LAZY_FP6` gate closed, so both sides have the `fp_mul`, `fp_add` and
+`fp_sub` assembly. Two independent runs:
+
+| | quoted | run 1 | run 2 | agree | control |
+|---|---:|---:|---:|---:|---:|
+| `miller` | -18.1% | **-18.3%** | **-18.0%** | 100%, 100% | +0.5% |
+| `gt_exp_ct` | -16.3% | **-15.9%** | **-15.6%** | 100%, 100% | -0.2% |
+| `pairing` | -9.7% | **-10.7%** | **-10.2%** | 100%, 100% | -0.2% |
+| `gt_exp` | | -22.1% | -22.5% | 100%, 100% | -0.5% |
+| `final_exp` | | -6.4% | -6.1% | 100%, 100% | +0.4% |
+| `ep_mul` | | +0.8%, unchanged | +0.0%, unchanged | 62%, 50% | -0.7% |
+
+The quoted figures hold to within a point. `ep_mul` is G1 arithmetic with no
+Fp2 in it, so it should not move, and it does not.
+
+**The whole AArch64 change.** The same eager build with `ELIPS_NO_ASM_ADDSUB=1`,
+which is the "Eager + C `add/sub`" column of `MATHEMATICS.md` 7.2, against
+`master`. Medians in microseconds:
+
+| | eager, C add/sub | full assembly, lazy | speedup | 7.2 says |
+|---|---:|---:|---:|---:|
+| `miller` | 333.6 | 218.8 | 1.52x | 1.41x |
+| `gt_exp_ct` | 305.5 | 206.5 | 1.48x | 1.41x |
+| `final_exp` | 403.0 | 304.1 | 1.33x | 1.28x |
+| `pairing` | 846.4 | 619.6 | 1.37x | 1.26x |
+| `bls_sign` | 679.6 | 569.6 | 1.19x | 1.13x |
+| `bls_verify` | 1841.6 | 1439.5 | 1.28x | 1.20x |
+| `ep2_mul_glv` | 227.8 | 181.7 | 1.25x | 1.16x |
+| `ep2_in_subgroup` | 56.2 | 44.9 | 1.25x | 1.17x |
+| `hash_to_g2` | 470.4 | 393.2 | 1.20x | 1.13x |
+| `ep_mul_glv` | 94.3 | 87.2 | 1.08x | 1.11x |
+| `ep_in_subgroup` | 44.8 | 39.9 | 1.12x | 1.14x |
+| `hash_to_g1` | 152.1 | 148.5 | 1.02x | 1.05x |
+
+The full-assembly medians are within 10% of the ones in 7.2. The speedups are
+not the same: larger here on the nine rows that use Fp2 and above, slightly
+smaller on the three G1 rows. Why is not known, so 7.2 is left as recorded.
+
+**BN-462.** Medians only, on `master`, three runs of 15 reps, in microseconds.
+There is no before and after here, so this checks the latencies in 7.2 and not a
+speedup. They come out 3% to 7% slower than recorded:
+
+| | run 1 / 2 / 3 | 7.2 says |
+|---|---:|---:|
+| `miller` | 770.4 / 765.2 / 764.9 | 724.6 |
+| `final_exp` | 459.2 / 456.3 / 465.2 | 433.8 |
+| `pairing` | 1496.7 / 1491.9 / 1522.2 | 1443.1 |
+
+**Not re-measured:** the KSS16 rows in 7.2, which `bench.c` does not cover.
+
+To reproduce the first table:
+
+```bash
+git worktree add --detach ../elips-eager
+sed -i.bak 's/^#if (FP_LIMBS == 6) && ((defined(__x86_64__)/#if 0 \&\& (FP_LIMBS == 6) \&\& ((defined(__x86_64__)/' ../elips-eager/src/arith/fpx.c
+for d in . ../elips-eager; do
+    cmake -S $d -B $d/build -DCMAKE_BUILD_TYPE=Release
+    cmake --build $d/build -j --target bench_BLS12_381
+done
+python3 bench/compare.py --ab ../elips-eager/build/bench_BLS12_381 \
+    build/bench_BLS12_381 --rounds 8 --reps 9
+```
+
 ## Revised ordering
 
 | | worth | risk |
