@@ -51,6 +51,19 @@ jobs:
           echo "generated $n HTML pages"
           test "$n" -gt 10 || { echo "::error::only $n pages, the generator found nothing"; exit 1; }
 
+      # Doxyfile_101 passes the Markdown files through tools/doxygen/github_math.py.
+      # When that filter fails, Doxygen drops the pages and still exits 0, and the
+      # count above is too coarse to notice four missing pages.
+      - name: Refuse to deploy the mathematics without its formulas
+        run: |
+          for page in md__m_a_t_h_e_m_a_t_i_c_s md__m_a_t_h_e_m_a_t_i_c_s-_p_a_r_t-2; do
+            f=doxygen-out/html/$page.html
+            test -f "$f" || { echo "::error::$page.html is missing"; exit 1; }
+            n=$(grep -oF '\(' "$f" | wc -l)
+            echo "$page: $n inline formulas"
+            test "$n" -gt 100 || { echo "::error::only $n formulas in $page.html"; exit 1; }
+          done
+
       # The demo rides the same deployment rather than getting a second
       # workflow. Pages allows one source, and two publishers racing for it is
       # how this repository previously ended up serving a stale site.
